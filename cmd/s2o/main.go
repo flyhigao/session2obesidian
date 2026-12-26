@@ -288,7 +288,7 @@ func cmdInit(args []string) int {
 	fmt.Printf("  baseline at:       %s\n", res.BaselineAt)
 	fmt.Printf("  baseline main:     %d\n", res.BaselineMain)
 	fmt.Printf("  pending history:   %d\n", res.PendingHistory)
-	fmt.Printf("  duplicates:        resolved=%d blacklisted=%d skipped_empty=%d\n", res.DuplicatesResolved, res.Blacklisted, res.SkippedEmpty)
+	fmt.Printf("  duplicates:        resolved=%d blacklisted=%d skipped_empty=%d skipped_few_user_messages=%d\n", res.DuplicatesResolved, res.Blacklisted, res.SkippedEmpty, res.SkippedFewUserMsgs)
 	if len(res.Kinds) > 0 {
 		var keys []string
 		for k := range res.Kinds {
@@ -350,7 +350,7 @@ func cmdScan(args []string) int {
 	fmt.Printf("%s\n", mode)
 	fmt.Printf("  baseline_at=%s main=%d scanned=%d\n", res.BaselineAt, res.Main, res.Scanned)
 	fmt.Printf("  archived=%d updated=%d unchanged=%d pending_history=%d conflicts=%d\n", res.Archived, res.Updated, res.Unchanged, res.PendingHistory, res.Conflicts)
-	fmt.Printf("  duplicates_resolved=%d blacklisted=%d skipped_empty=%d\n", res.DuplicatesResolved, res.Blacklisted, res.SkippedEmpty)
+	fmt.Printf("  duplicates_resolved=%d blacklisted=%d skipped_empty=%d skipped_few_user_messages=%d\n", res.DuplicatesResolved, res.Blacklisted, res.SkippedEmpty, res.SkippedFewUserMsgs)
 	if len(res.SkippedKinds) > 0 {
 		var keys []string
 		for k := range res.SkippedKinds {

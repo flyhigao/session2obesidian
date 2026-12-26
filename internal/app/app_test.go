@@ -95,6 +95,11 @@ type dshEvent struct {
 
 func writeDSHSession(t *testing.T, dshHome, id, cwd string, created time.Time, events []dshEvent) string {
 	t.Helper()
+	return writeDSHSessionWithTitle(t, dshHome, id, cwd, created, "", events)
+}
+
+func writeDSHSessionWithTitle(t *testing.T, dshHome, id, cwd string, created time.Time, title string, events []dshEvent) string {
+	t.Helper()
 	records := []any{map[string]any{
 		"type":            "session",
 		"id":              id,
@@ -103,8 +108,18 @@ func writeDSHSession(t *testing.T, dshHome, id, cwd string, created time.Time, e
 		"version":         4,
 		"delegationDepth": 0,
 	}}
+	seqOffset := 0
+	if title != "" {
+		records = append(records, map[string]any{
+			"type": "session/title",
+			"seq":  1,
+			"time": created.UTC().Format(time.RFC3339),
+			"data": map[string]any{"title": title},
+		})
+		seqOffset = 1
+	}
 	for i, e := range events {
-		seq := i + 1
+		seq := i + 1 + seqOffset
 		if e.role == "user" {
 			records = append(records, map[string]any{
 				"seq":       seq,
@@ -184,6 +199,8 @@ func TestP0EndToEnd(t *testing.T) {
 	writePiSession(t, piRoot, "2025-old-pi.jsonl", "pi-old", projectDir, oldCreated, []piMsg{
 		{id: "m1", role: "user", text: "Please help with Go and this token ghp_abcdefghijklmnopqrstuvwxyz1234567890", at: oldCreated.Add(time.Second)},
 		{id: "m2", role: "assistant", text: "Here is a Go answer with secret password=supersecretvalue123", at: oldCreated.Add(2 * time.Second)},
+		{id: "m3", role: "user", text: "Second question about Go", at: oldCreated.Add(3 * time.Second)},
+		{id: "m4", role: "user", text: "Third question about Go", at: oldCreated.Add(4 * time.Second)},
 	}, nil)
 	// Non-main baseline session must be skipped and never archived.
 	writePiSession(t, piRoot, "2025-review-pi.jsonl", "pi-review", projectDir, oldCreated, []piMsg{
@@ -194,6 +211,8 @@ func TestP0EndToEnd(t *testing.T) {
 	writeDSHSession(t, dshHome, "dsh-old", projectDir, oldCreated, []dshEvent{
 		{id: "du1", role: "user", text: "DSH question about SQLite", at: oldCreated.Add(time.Second)},
 		{id: "da1", role: "assistant", text: "DSH answer about SQLite with api_key=anotherhiddenvalue123", at: oldCreated.Add(2 * time.Second)},
+		{id: "du2", role: "user", text: "Second DSH question about SQLite", at: oldCreated.Add(3 * time.Second)},
+		{id: "du3", role: "user", text: "Third DSH question about SQLite", at: oldCreated.Add(4 * time.Second)},
 	})
 
 	initRes, err := Init(InitOptions{
@@ -263,7 +282,7 @@ func TestP0EndToEnd(t *testing.T) {
 	if !strings.Contains(hp.Messages[0].Text, "[REDACTED:GITHUB_TOKEN]") {
 		t.Fatalf("preview missing redaction placeholder: %q", hp.Messages[0].Text)
 	}
-	if len(hp.Messages) != 2 || hp.SnapshotHash == "" {
+	if len(hp.Messages) != 4 || hp.SnapshotHash == "" {
 		t.Fatalf("unexpected preview: %+v", hp)
 	}
 	// Historical session note is auto-written by scan.
@@ -350,7 +369,9 @@ func TestP0EndToEnd(t *testing.T) {
 	newCreated := time.Now().UTC().Add(5 * time.Second)
 	writePiSession(t, piRoot, "new-pi.jsonl", "pi-new", projectDir, newCreated, []piMsg{
 		{id: "n1", role: "user", text: "New question about Docker and SQLite", at: newCreated.Add(time.Second)},
-		{id: "n2", role: "assistant", text: "Use SQLite with Docker", at: newCreated.Add(2 * time.Second)},
+		{id: "n1b", role: "user", text: "Second question about Docker", at: newCreated.Add(2 * time.Second)},
+		{id: "n1c", role: "user", text: "Third question about SQLite", at: newCreated.Add(3 * time.Second)},
+		{id: "n2", role: "assistant", text: "Use SQLite with Docker", at: newCreated.Add(4 * time.Second)},
 	}, nil)
 	ro2, err := OpenReadOnly(configPath)
 	if err != nil {
@@ -394,8 +415,10 @@ func TestP0EndToEnd(t *testing.T) {
 	// Append a new message to new session source; scan updates same fixed path.
 	writePiSession(t, piRoot, "new-pi.jsonl", "pi-new", projectDir, newCreated, []piMsg{
 		{id: "n1", role: "user", text: "New question about Docker and SQLite", at: newCreated.Add(time.Second)},
-		{id: "n2", role: "assistant", text: "Use SQLite with Docker", at: newCreated.Add(2 * time.Second)},
-		{id: "n3", role: "user", text: "And about Go migrations", at: newCreated.Add(3 * time.Second)},
+		{id: "n1b", role: "user", text: "Second question about Docker", at: newCreated.Add(2 * time.Second)},
+		{id: "n1c", role: "user", text: "Third question about SQLite", at: newCreated.Add(3 * time.Second)},
+		{id: "n2", role: "assistant", text: "Use SQLite with Docker", at: newCreated.Add(4 * time.Second)},
+		{id: "n3", role: "user", text: "And about Go migrations", at: newCreated.Add(5 * time.Second)},
 	}, nil)
 	scan4, err := a.Scan(false)
 	if err != nil {
@@ -413,8 +436,10 @@ func TestP0EndToEnd(t *testing.T) {
 	originalNew := append([]byte(nil), nb...)
 	writePiSession(t, piRoot, "new-pi.jsonl", "pi-new", projectDir, newCreated, []piMsg{
 		{id: "n1", role: "user", text: "New question about Docker and SQLite", at: newCreated.Add(time.Second)},
-		{id: "n2", role: "assistant", text: "Use SQLite with Docker", at: newCreated.Add(2 * time.Second)},
-		{id: "n3", role: "user", text: "And about Go migrations plus Redis", at: newCreated.Add(3 * time.Second)},
+		{id: "n1b", role: "user", text: "Second question about Docker", at: newCreated.Add(2 * time.Second)},
+		{id: "n1c", role: "user", text: "Third question about SQLite", at: newCreated.Add(3 * time.Second)},
+		{id: "n2", role: "assistant", text: "Use SQLite with Docker", at: newCreated.Add(4 * time.Second)},
+		{id: "n3", role: "user", text: "And about Go migrations plus Redis", at: newCreated.Add(5 * time.Second)},
 	}, nil)
 	mustWriteFile(t, newRaw, append(append([]byte(nil), originalNew...), []byte("\nmanual edit by user\n")...))
 	scanConflict, err := a.Scan(false)

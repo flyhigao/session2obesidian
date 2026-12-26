@@ -27,6 +27,10 @@ type RawNoteInput struct {
 	Location        *time.Location
 	RawSessionsDir  string
 	DeviceName      string
+	// RawNotePath is the actual vault-relative raw note path. When set it is
+	// used for internal anchor links so a later title change does not break
+	// links in an existing note whose path stays stable.
+	RawNotePath string
 }
 
 type frontmatter struct {
@@ -182,7 +186,7 @@ func ShortIDCandidates(id string) []string {
 }
 
 // RawNoteRelPath returns the vault-relative path for a raw session note:
-// <baseDir>/<date>/<device>/<agent>/<cwd-slug>/<title-slug>-<short-id>.md
+// <baseDir>/<device>/<cwd-slug>/<title-slug>-<YYYYMM>-<agent>-<short-id>.md
 func RawNoteRelPath(ref model.SessionRef, deviceName string, loc *time.Location, fallback time.Time, baseDir string) string {
 	return rawNoteRelPathWithID(ref, deviceName, loc, fallback, baseDir, ShortID(ref.SourceID))
 }
@@ -199,16 +203,16 @@ func rawNoteRelPathWithID(ref model.SessionRef, deviceName string, loc *time.Loc
 	if baseDir == "" {
 		baseDir = "raw-sessions"
 	}
-	date := localDate(started, loc)
+	month := started.In(locOrUTC(loc)).Format("200601")
 	device := safePathComponent(strings.TrimSpace(deviceName))
 	agent := safePathComponent(ref.Agent)
 	cwdSlug := safePathComponent(source.SessionPathComponent(ref.Cwd))
 	title := TitleSlug(ref.Title)
-	return fmt.Sprintf("%s/%s/%s/%s/%s/%s-%s.md", baseDir, date, device, agent, cwdSlug, title, id)
+	return fmt.Sprintf("%s/%s/%s/%s-%s-%s-%s.md", baseDir, device, cwdSlug, title, month, agent, id)
 }
 
 // RawNoteRelPathCandidates returns raw note paths with progressively longer
-// short IDs, all sharing the same date/device/agent/cwd/title path segments.
+// short IDs, all sharing the same device/cwd/title/month/agent path segments.
 func RawNoteRelPathCandidates(ref model.SessionRef, deviceName string, loc *time.Location, fallback time.Time, baseDir string) []string {
 	ids := ShortIDCandidates(ref.SourceID)
 	out := make([]string, 0, len(ids))
@@ -368,7 +372,11 @@ func RenderRawNote(in RawNoteInput) (string, error) {
 	if len(in.Matches) == 0 {
 		b.WriteString("（未命中词汇表概念）\n")
 	} else {
-		rawPathNoExt := trimMD(RawNoteRelPath(in.Ref, in.DeviceName, loc, started, in.RawSessionsDir))
+		rawPath := strings.TrimSpace(in.RawNotePath)
+		if rawPath == "" {
+			rawPath = RawNoteRelPath(in.Ref, in.DeviceName, loc, started, in.RawSessionsDir)
+		}
+		rawPathNoExt := trimMD(rawPath)
 		for _, m := range in.Matches {
 			b.WriteString(fmt.Sprintf("- %s", wikilink(trimMD(m.Concept.Target), m.Concept.Name)))
 			var refs []string

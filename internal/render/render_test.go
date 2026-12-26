@@ -19,7 +19,7 @@ func TestRawNoteRelPathHierarchy(t *testing.T) {
 		CreatedAt: created,
 	}
 	got := RawNoteRelPath(ref, "gao-linux", loc, created, "raw-sessions")
-	want := "raw-sessions/2026-01-02/gao-linux/dsh/home-gao-temp/评估-home-gao-temp-fcitx5-floating-input-disable-758a2c74.md"
+	want := "raw-sessions/gao-linux/home-gao-temp/评估-home-gao-temp-fcitx5-floating-input-disable-202601-dsh-758a2c74.md"
 	if got != want {
 		t.Fatalf("RawNoteRelPath=%q want %q", got, want)
 	}
@@ -80,7 +80,7 @@ func TestShortIDCandidatesAvoidSharedPrefix(t *testing.T) {
 	if len(paths) != len(a) {
 		t.Fatalf("candidate paths=%d ids=%d", len(paths), len(a))
 	}
-	if !strings.HasSuffix(paths[0], "-01a11a20.md") || !strings.HasSuffix(paths[1], "-01a11a20-c46.md") {
+	if !strings.HasSuffix(paths[0], "-202601-pi-01a11a20.md") || !strings.HasSuffix(paths[1], "-202601-pi-01a11a20-c46.md") {
 		t.Fatalf("unexpected candidate paths: %v", paths[:2])
 	}
 }

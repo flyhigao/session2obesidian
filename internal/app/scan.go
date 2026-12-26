@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strings"
 
 	"github.com/flyhigao/session2obesidian/internal/model"
 	"github.com/flyhigao/session2obesidian/internal/render"
@@ -31,6 +32,7 @@ type ScanResult struct {
 	DuplicatesResolved  int            `json:"duplicates_resolved"`
 	Blacklisted         int            `json:"blacklisted"`
 	SkippedEmpty        int            `json:"skipped_empty"`
+	SkippedFewUserMsgs  int            `json:"skipped_few_user_messages"`
 	Conflicts           int            `json:"conflicts"`
 	SkippedKinds        map[string]int `json:"skipped_kinds,omitempty"`
 	ProjectNotesChanged []string       `json:"project_notes_changed,omitempty"`
@@ -45,6 +47,30 @@ func (r *ScanResult) mergeInventoryIssues(issues []model.Issue) {
 	for _, is := range issues {
 		r.addIssue(is.Agent, "", is.Path, is.Error)
 	}
+}
+
+// MinimumUserMessages is the minimum number of real user messages a session
+// must contain before it is ingested into the state DB and vault.
+const MinimumUserMessages = 3
+
+func countPreparedUserMessages(msgs []PreparedMessage) int {
+	n := 0
+	for _, m := range msgs {
+		if strings.EqualFold(strings.TrimSpace(m.Role), "user") {
+			n++
+		}
+	}
+	return n
+}
+
+func countModelUserMessages(msgs []model.Message) int {
+	n := 0
+	for _, m := range msgs {
+		if strings.EqualFold(strings.TrimSpace(m.Role), "user") {
+			n++
+		}
+	}
+	return n
 }
 
 func isConflictErr(err error) bool {
@@ -279,6 +305,10 @@ func (a *App) Scan(preview bool) (*ScanResult, error) {
 		}
 		if len(ps.Messages) == 0 {
 			res.SkippedEmpty++
+			continue
+		}
+		if countPreparedUserMessages(ps.Messages) < MinimumUserMessages {
+			res.SkippedFewUserMsgs++
 			continue
 		}
 		if dup, ok := dupByKey[sourceKey(ref.Agent, ref.SourceID)]; ok {

@@ -46,6 +46,7 @@ type InitResult struct {
 	DuplicatesResolved int            `json:"duplicates_resolved"`
 	Blacklisted        int            `json:"blacklisted"`
 	SkippedEmpty       int            `json:"skipped_empty"`
+	SkippedFewUserMsgs int            `json:"skipped_few_user_messages"`
 	Kinds              map[string]int `json:"kinds"`
 	Issues             []model.Issue  `json:"issues,omitempty"`
 }
@@ -312,6 +313,10 @@ func Init(opts InitOptions) (*InitResult, error) {
 			continue
 		}
 		res.BaselineMain++
+		if countModelUserMessages(raw.Messages) < MinimumUserMessages {
+			res.SkippedFewUserMsgs++
+			continue
+		}
 		if raw.Ref.Title != "" {
 			ref.Title = raw.Ref.Title
 		}

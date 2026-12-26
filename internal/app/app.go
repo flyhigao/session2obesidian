@@ -721,6 +721,7 @@ func (a *App) renderAndWriteSession(sess *store.Session, ps *PreparedSession) (*
 		Location:        a.Loc,
 		RawSessionsDir:  a.Cfg.RawSessionsDir,
 		DeviceName:      a.Cfg.DeviceName,
+		RawNotePath:     sess.RawPath,
 	})
 	if err != nil {
 		return nil, err

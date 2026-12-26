@@ -77,6 +77,8 @@ func TestHistoryApprovalSnapshotAnchorStability(t *testing.T) {
 	writePiSession(t, e.piRoot, "2025-old-pi.jsonl", "pi-old", e.projectDir, oldCreated, []piMsg{
 		{id: "a_b", role: "user", text: "Old question about Go", at: oldCreated.Add(time.Second)},
 		{id: "a-b", role: "assistant", text: "Old answer about Go", at: oldCreated.Add(2 * time.Second)},
+		{id: "u2", role: "user", text: "Second old question", at: oldCreated.Add(3 * time.Second)},
+		{id: "u3", role: "user", text: "Third old question", at: oldCreated.Add(4 * time.Second)},
 	}, nil)
 	a := e.initApp(t)
 	defer a.Close()
@@ -87,7 +89,7 @@ func TestHistoryApprovalSnapshotAnchorStability(t *testing.T) {
 	if err != nil {
 		t.Fatalf("HistoryPreview: %v", err)
 	}
-	if len(hp.Messages) != 2 || hp.Messages[0].Anchor == "" || hp.Messages[1].Anchor == "" {
+	if len(hp.Messages) != 4 || hp.Messages[0].Anchor == "" || hp.Messages[1].Anchor == "" {
 		t.Fatalf("missing preview anchors: %+v", hp.Messages)
 	}
 	if hp.Messages[0].Anchor == hp.Messages[1].Anchor {
@@ -123,6 +125,8 @@ func TestHistoryApprovalSnapshotAnchorStability(t *testing.T) {
 	writePiSession(t, e.piRoot, "2025-old-pi.jsonl", "pi-old", e.projectDir, oldCreated, []piMsg{
 		{id: "a_b", role: "user", text: "Old question about Go", at: oldCreated.Add(time.Second)},
 		{id: "new-msg", role: "assistant", text: "Changed historical answer about SQLite", at: oldCreated.Add(3 * time.Second)},
+		{id: "u2", role: "user", text: "Second old question", at: oldCreated.Add(4 * time.Second)},
+		{id: "u3", role: "user", text: "Third old question", at: oldCreated.Add(5 * time.Second)},
 	}, nil)
 	scanRes, err := a.Scan(false)
 	if err != nil {
@@ -162,7 +166,7 @@ func TestHistoryApprovalSnapshotAnchorStability(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(hp2.Messages) != 2 || hp2.Messages[1].Anchor == anchorSecond {
+	if len(hp2.Messages) != 4 || hp2.Messages[1].Anchor == anchorSecond {
 		t.Fatalf("new message reused old removed anchor: %+v", hp2.Messages)
 	}
 }
@@ -177,12 +181,12 @@ func TestPreparedStartFallsBackToFirstMessage(t *testing.T) {
 	if got := preparedStart(ps); !got.Equal(msgTime) {
 		t.Fatalf("preparedStart=%s want %s", got, msgTime)
 	}
-	if got, want := a.rawPathFor(ps), "raw-sessions/2025-05-06/unknown/pi/unknown/untitled-pi-zero.md"; got != want {
+	if got, want := a.rawPathFor(ps), "raw-sessions/unknown/unknown/untitled-202505-pi-pi-zero.md"; got != want {
 		t.Fatalf("rawPathFor=%q want %q", got, want)
 	}
 	// Last-resort epoch fallback must be deterministic, never year 1.
 	empty := &PreparedSession{Ref: model.SessionRef{Agent: "pi", SourceID: "pi-empty"}}
-	if got, want := a.rawPathFor(empty), "raw-sessions/1970-01-01/unknown/pi/unknown/untitled-pi-empty.md"; got != want {
+	if got, want := a.rawPathFor(empty), "raw-sessions/unknown/unknown/untitled-197001-pi-pi-empty.md"; got != want {
 		t.Fatalf("empty rawPathFor=%q want %q", got, want)
 	}
 }
@@ -194,6 +198,8 @@ func TestTrustedSessionConflictPreviewAndRetry(t *testing.T) {
 	created := time.Now().UTC().Add(5 * time.Second)
 	writePiSession(t, e.piRoot, "new-pi.jsonl", "pi-new", e.projectDir, created, []piMsg{
 		{id: "n1", role: "user", text: "New session note", at: created.Add(time.Second)},
+		{id: "n2", role: "user", text: "Second note", at: created.Add(2 * time.Second)},
+		{id: "n3", role: "user", text: "Third note", at: created.Add(3 * time.Second)},
 	}, nil)
 	expectedRaw := filepath.Join(e.vault, filepath.FromSlash(expectedRawRel("pi", "pi-new", e.projectDir, "", created)))
 	mustWriteFile(t, expectedRaw, []byte("preexisting user file\n"))
@@ -259,6 +265,8 @@ func TestHistoryDSHRefEnrichmentWithAgentDump(t *testing.T) {
 	writeDSHSession(t, e.dshHome, "dsh-old", e.projectDir, created, []dshEvent{
 		{id: "du1", role: "user", text: "DSH question about SQLite", at: created.Add(time.Second)},
 		{id: "da1", role: "assistant", text: "DSH answer about SQLite", at: created.Add(2 * time.Second)},
+		{id: "du2", role: "user", text: "Second DSH question", at: created.Add(3 * time.Second)},
+		{id: "du3", role: "user", text: "Third DSH question", at: created.Add(4 * time.Second)},
 	})
 
 	fake := filepath.Join(e.tmp, "agent-dump")
@@ -273,7 +281,7 @@ done
 found=$(find "$DSH_HOME/sessions" -type f -name 'session.v4.jsonl' -print -quit)
 [ -n "$found" ] || { echo "missing transformed DSH session" >&2; exit 3; }
 cat > "$out/export.json" <<'JSON'
-{"id":"dsh-old","messages":[{"id":"du1","role":"user","parts":[{"type":"text","text":"DSH question about SQLite"}]},{"id":"da1","role":"assistant","parts":[{"type":"text","text":"DSH answer about SQLite"}]}]}
+{"id":"dsh-old","messages":[{"id":"du1","role":"user","parts":[{"type":"text","text":"DSH question about SQLite"}]},{"id":"da1","role":"assistant","parts":[{"type":"text","text":"DSH answer about SQLite"}]},{"id":"du2","role":"user","parts":[{"type":"text","text":"Second DSH question"}]},{"id":"du3","role":"user","parts":[{"type":"text","text":"Third DSH question"}]}]}
 JSON
 `
 	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
@@ -289,8 +297,8 @@ JSON
 	if err != nil {
 		t.Fatalf("HistoryPreview with agent-dump: %v", err)
 	}
-	if len(hp.Messages) != 2 {
-		t.Fatalf("preview messages=%d want 2", len(hp.Messages))
+	if len(hp.Messages) != 4 {
+		t.Fatalf("preview messages=%d want 4", len(hp.Messages))
 	}
 	ap, err := a.HistoryApprove("dsh-old")
 	if err != nil {
@@ -315,7 +323,11 @@ func TestDuplicateLatestWinsBlacklistAndEmptyDeferred(t *testing.T) {
 		t.Fatal(err)
 	}
 	created := time.Now().UTC().Add(10 * time.Second)
-	events := []dshEvent{{id: "m1", role: "user", text: "hello duplicate", at: created}}
+	events := []dshEvent{
+		{id: "m1", role: "user", text: "hello duplicate", at: created},
+		{id: "m2", role: "user", text: "second duplicate", at: created.Add(time.Second)},
+		{id: "m3", role: "user", text: "third duplicate", at: created.Add(2 * time.Second)},
+	}
 	primaryPath := writeDSHSession(t, e.dshHome, "dup-dsh", e.projectDir, created, events)
 	backupPath := writeDSHSession(t, backupRoot, "dup-dsh", e.projectDir, created, events)
 	oldTime := time.Now().Add(-2 * time.Hour)
@@ -388,6 +400,8 @@ func TestDuplicateLatestWinsBlacklistAndEmptyDeferred(t *testing.T) {
 	// Once the previously empty session gets content it is added as history.
 	writePiSession(t, e.piRoot, "2025-empty-pi.jsonl", "pi-empty", e.projectDir, emptyCreated, []piMsg{
 		{id: "u1", role: "user", text: "content arrived later", at: emptyCreated.Add(time.Minute)},
+		{id: "u2", role: "user", text: "second user message", at: emptyCreated.Add(2 * time.Minute)},
+		{id: "u3", role: "user", text: "third user message", at: emptyCreated.Add(3 * time.Minute)},
 	}, nil)
 	scan, err = a.Scan(false)
 	if err != nil {
@@ -404,7 +418,7 @@ func TestDuplicateLatestWinsBlacklistAndEmptyDeferred(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(msgs) != 1 || !strings.Contains(msgs[0].RedactedText, "content arrived later") {
+	if len(msgs) != 3 || !strings.Contains(msgs[0].RedactedText, "content arrived later") {
 		t.Fatalf("messages=%+v", msgs)
 	}
 }
@@ -427,18 +441,147 @@ func TestScanSkipsEmptyNewSessionUntilContent(t *testing.T) {
 		t.Fatalf("empty new session inserted: %+v", sess)
 	}
 
+	// One or two user messages are still below the ingestion threshold.
 	writePiSession(t, e.piRoot, "new-empty-pi.jsonl", "pi-new-empty", e.projectDir, created, []piMsg{
 		{id: "u1", role: "user", text: "now it has a message", at: created.Add(time.Second)},
+		{id: "u2", role: "user", text: "but only two user messages", at: created.Add(2 * time.Second)},
 	}, nil)
 	scan, err = a.Scan(false)
 	if err != nil {
 		t.Fatalf("Scan: %v", err)
 	}
-	if scan.SkippedEmpty != 0 || scan.Archived != 1 {
+	if scan.SkippedEmpty != 0 || scan.SkippedFewUserMsgs != 1 || scan.Archived != 0 {
+		t.Fatalf("scan two-user=%+v", scan)
+	}
+	if sess, _ := a.Store.GetSessionBySource("pi", "pi-new-empty"); sess != nil {
+		t.Fatalf("session below user-message threshold inserted: %+v", sess)
+	}
+
+	writePiSession(t, e.piRoot, "new-empty-pi.jsonl", "pi-new-empty", e.projectDir, created, []piMsg{
+		{id: "u1", role: "user", text: "now it has a message", at: created.Add(time.Second)},
+		{id: "u2", role: "user", text: "second message", at: created.Add(2 * time.Second)},
+		{id: "u3", role: "user", text: "third message", at: created.Add(3 * time.Second)},
+	}, nil)
+	scan, err = a.Scan(false)
+	if err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	if scan.SkippedEmpty != 0 || scan.SkippedFewUserMsgs != 0 || scan.Archived != 1 {
 		t.Fatalf("scan content=%+v", scan)
 	}
 	if sess, err := a.Store.GetSessionBySource("pi", "pi-new-empty"); err != nil || sess.Status != store.StatusArchived {
 		t.Fatalf("session=%+v err=%v", sess, err)
+	}
+}
+
+func TestTitleChangeKeepsRawPathAndInternalLinksStable(t *testing.T) {
+	e := setupRegressionEnv(t)
+	a := e.initApp(t)
+	defer a.Close()
+
+	created := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	write := func(title string) {
+		writeDSHSessionWithTitle(t, e.dshHome, "dsh-title", e.projectDir, created, title, []dshEvent{
+			{id: "u1", role: "user", text: "Go question one", at: created.Add(time.Second)},
+			{id: "u2", role: "user", text: "Go question two", at: created.Add(2 * time.Second)},
+			{id: "u3", role: "user", text: "Go question three", at: created.Add(3 * time.Second)},
+		})
+	}
+
+	write("Old Title")
+	scan, err := a.Scan(false)
+	if err != nil || scan.Archived != 1 || scan.Conflicts != 0 {
+		t.Fatalf("first scan=%+v err=%v", scan, err)
+	}
+	sess, err := a.Store.GetSessionBySource("dsh", "dsh-title")
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldRel := sess.RawPath
+	wantOld := expectedRawRel("dsh", "dsh-title", e.projectDir, "Old Title", created)
+	if oldRel != wantOld || !strings.HasPrefix(oldRel, "raw-sessions/test-device/") || !strings.Contains(oldRel, "/old-title-202601-dsh-") {
+		t.Fatalf("unexpected raw path: got=%q want=%q", oldRel, wantOld)
+	}
+	oldFull := filepath.Join(e.vault, filepath.FromSlash(oldRel))
+	note, err := os.ReadFile(oldFull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(note), "# Old Title") || !strings.Contains(string(note), strings.TrimSuffix(oldRel, ".md")+"#^") {
+		t.Fatalf("old note missing title or internal anchor link:\n%s", note)
+	}
+
+	write("New Title")
+	scan, err = a.Scan(false)
+	if err != nil || scan.Updated != 1 || scan.Archived != 0 || scan.Conflicts != 0 {
+		t.Fatalf("title-change scan=%+v err=%v", scan, err)
+	}
+	sess, err = a.Store.GetSessionBySource("dsh", "dsh-title")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sess.RawPath != oldRel {
+		t.Fatalf("title change moved raw path: old=%q new=%q", oldRel, sess.RawPath)
+	}
+	if sess.Title != "New Title" {
+		t.Fatalf("stored title=%q want New Title", sess.Title)
+	}
+	note, err = os.ReadFile(oldFull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(note), "# New Title") {
+		t.Fatalf("renamed title not updated in note:\n%s", note)
+	}
+	if !strings.Contains(string(note), strings.TrimSuffix(oldRel, ".md")+"#^") {
+		t.Fatalf("internal anchor link should still use stable raw path %q:\n%s", oldRel, note)
+	}
+	newRel := strings.Replace(oldRel, "old-title-", "new-title-", 1)
+	if _, err := os.Stat(filepath.Join(e.vault, filepath.FromSlash(newRel))); !os.IsNotExist(err) {
+		t.Fatalf("title change should not create a second file at %q (err=%v)", newRel, err)
+	}
+}
+
+func TestInitSkipsSessionsBelowUserMessageThreshold(t *testing.T) {
+	e := setupRegressionEnv(t)
+	created := time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC)
+	writePiSession(t, e.piRoot, "too-few.jsonl", "pi-two-users", e.projectDir, created, []piMsg{
+		{id: "u1", role: "user", text: "first", at: created.Add(time.Second)},
+		{id: "u2", role: "user", text: "second", at: created.Add(2 * time.Second)},
+		{id: "a1", role: "assistant", text: "answer", at: created.Add(3 * time.Second)},
+	}, nil)
+	writePiSession(t, e.piRoot, "enough.jsonl", "pi-three-users", e.projectDir, created, []piMsg{
+		{id: "u1", role: "user", text: "first", at: created.Add(time.Second)},
+		{id: "u2", role: "user", text: "second", at: created.Add(2 * time.Second)},
+		{id: "u3", role: "user", text: "third", at: created.Add(3 * time.Second)},
+	}, nil)
+	res, err := Init(InitOptions{
+		ConfigPath: e.configPath,
+		DeviceName: "test-device",
+		Timezone:   "UTC",
+		VaultRepo:  e.vault,
+		PiRoot:     e.piRoot,
+		DshHome:    e.dshHome,
+		AgentDump:  filepath.Join(e.tmp, "agent-dump"),
+		Projects:   []config.Project{{Name: "demo", Path: e.projectDir}},
+		Git:        config.GitConfig{Remote: "origin", Branch: "main", UserName: "Test User", UserEmail: "test@example.com"},
+	})
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	if res.PendingHistory != 1 || res.SkippedFewUserMsgs != 1 || res.BaselineMain != 2 {
+		t.Fatalf("unexpected Init result: %+v", res)
+	}
+	a, err := Open(e.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	if sess, _ := a.Store.GetSessionBySource("pi", "pi-two-users"); sess != nil {
+		t.Fatalf("init inserted session below threshold: %+v", sess)
+	}
+	if sess, err := a.Store.GetSessionBySource("pi", "pi-three-users"); err != nil || sess.Status != store.StatusPendingHistory {
+		t.Fatalf("init should insert 3-user session: sess=%+v err=%v", sess, err)
 	}
 }
 
@@ -450,7 +593,11 @@ func TestScanCollidingShortIDsGetDistinctPaths(t *testing.T) {
 	created := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	id1 := "01a11a20-c465-73d1-9511-5b3c380ef38f"
 	id2 := "01a11a20-f1d6-7753-9ae3-a614b7fa0da9"
-	msgs := []piMsg{{id: "u1", role: "user", text: "same title for both sessions", at: created.Add(time.Second)}}
+	msgs := []piMsg{
+		{id: "u1", role: "user", text: "same title for both sessions", at: created.Add(time.Second)},
+		{id: "u2", role: "user", text: "same title second message", at: created.Add(2 * time.Second)},
+		{id: "u3", role: "user", text: "same title third message", at: created.Add(3 * time.Second)},
+	}
 	writePiSession(t, e.piRoot, "collision-a.jsonl", id1, e.projectDir, created, msgs, nil)
 	writePiSession(t, e.piRoot, "collision-b.jsonl", id2, e.projectDir, created, msgs, nil)
 
@@ -472,10 +619,10 @@ func TestScanCollidingShortIDsGetDistinctPaths(t *testing.T) {
 	if s1.RawPath == s2.RawPath {
 		t.Fatalf("colliding sessions shared raw path %q", s1.RawPath)
 	}
-	if !strings.HasSuffix(s1.RawPath, "-01a11a20.md") {
+	if !strings.HasSuffix(s1.RawPath, "-202601-pi-01a11a20.md") {
 		t.Fatalf("first session path=%q", s1.RawPath)
 	}
-	if !strings.HasSuffix(s2.RawPath, "-01a11a20-f1d.md") {
+	if !strings.HasSuffix(s2.RawPath, "-202601-pi-01a11a20-f1d.md") {
 		t.Fatalf("second session path=%q", s2.RawPath)
 	}
 	for _, sess := range []*store.Session{s1, s2} {
