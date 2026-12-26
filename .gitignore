@@ -1,0 +1,11 @@
+# build outputs
+/s2o
+/bin/
+/dist/
+*.test
+*.out
+# local runtime data
+.env
+*.db
+*.db-shm
+*.db-wal

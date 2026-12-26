@@ -1,0 +1,449 @@
+package render
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"strings"
+	"time"
+	"unicode"
+
+	"gopkg.in/yaml.v3"
+
+	"github.com/flyhigao/session2obesidian/internal/config"
+	"github.com/flyhigao/session2obesidian/internal/knowledge"
+	"github.com/flyhigao/session2obesidian/internal/model"
+	"github.com/flyhigao/session2obesidian/internal/source"
+)
+
+const SchemaVersion = 1
+
+type RawNoteInput struct {
+	Ref             model.SessionRef
+	Project         config.Project
+	Messages        []model.Message
+	Matches         []knowledge.Match
+	RedactionCounts map[string]int
+	Location        *time.Location
+	RawSessionsDir  string
+	DeviceName      string
+}
+
+type frontmatter struct {
+	Type       string   `yaml:"type"`
+	Agent      string   `yaml:"agent"`
+	SessionID  string   `yaml:"session_id"`
+	Project    string   `yaml:"project"`
+	Date       string   `yaml:"date"`
+	StartedAt  string   `yaml:"started_at"`
+	EndedAt    string   `yaml:"ended_at,omitempty"`
+	SourcePath string   `yaml:"source_path"`
+	Tags       []string `yaml:"tags"`
+	S2OSchema  int      `yaml:"s2o_schema"`
+}
+
+func frontmatterBlock(v any) (string, error) {
+	b, err := yaml.Marshal(v)
+	if err != nil {
+		return "", err
+	}
+	return "---\n" + string(b) + "---\n", nil
+}
+
+func locOrUTC(loc *time.Location) *time.Location {
+	if loc == nil {
+		return time.UTC
+	}
+	return loc
+}
+
+func localDate(t time.Time, loc *time.Location) string {
+	return t.In(locOrUTC(loc)).Format("2006-01-02")
+}
+
+func sanitizeFilename(s string) string {
+	var b strings.Builder
+	for _, r := range strings.TrimSpace(s) {
+		switch r {
+		case '/', '\\', ':', '*', '?', '"', '<', '>', '|', '\n', '\r', '\t':
+			b.WriteByte('-')
+		default:
+			b.WriteRune(r)
+		}
+	}
+	out := strings.Trim(b.String(), " .-")
+	if out == "" {
+		return "unknown"
+	}
+	return out
+}
+
+func SanitizeFilename(s string) string { return sanitizeFilename(s) }
+
+// TitleSlug converts a session title into a readable, filesystem-safe slug.
+// Unicode letters and digits are preserved (for example Chinese titles), while
+// punctuation and whitespace collapse into single hyphens.
+func TitleSlug(title string) string {
+	var b strings.Builder
+	prevSep := false
+	count := 0
+	for _, r := range strings.ToLower(strings.TrimSpace(title)) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			if count >= 64 {
+				break
+			}
+			if prevSep && b.Len() > 0 {
+				b.WriteByte('-')
+			}
+			prevSep = false
+			b.WriteRune(r)
+			count++
+		} else {
+			prevSep = true
+		}
+	}
+	out := strings.Trim(b.String(), "-")
+	if out == "" {
+		return "untitled"
+	}
+	return out
+}
+
+// ShortID returns a compact filename-safe session identifier (first 8
+// alphanumeric/hyphen characters of the source id).
+func ShortID(id string) string {
+	s := strings.ToLower(strings.TrimSpace(id))
+	s = strings.TrimPrefix(s, "session-")
+	var b strings.Builder
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('-')
+		}
+	}
+	out := strings.Trim(b.String(), "-")
+	if out == "" {
+		sum := sha256.Sum256([]byte(id))
+		return "session-" + hex.EncodeToString(sum[:4])
+	}
+	r := []rune(out)
+	if len(r) > 8 {
+		r = r[:8]
+	}
+	out = strings.Trim(string(r), "-")
+	if out == "" {
+		sum := sha256.Sum256([]byte(id))
+		return "session-" + hex.EncodeToString(sum[:4])
+	}
+	return out
+}
+
+// RawNoteRelPath returns the vault-relative path for a raw session note:
+// <baseDir>/<date>/<device>/<agent>/<cwd-slug>/<title-slug>-<short-id>.md
+func RawNoteRelPath(ref model.SessionRef, deviceName string, loc *time.Location, fallback time.Time, baseDir string) string {
+	started := ref.CreatedAt
+	if started.IsZero() {
+		started = fallback
+	}
+	if started.IsZero() {
+		started = time.Unix(0, 0).UTC()
+	}
+	baseDir = strings.Trim(strings.TrimSpace(baseDir), "/")
+	if baseDir == "" {
+		baseDir = "raw-sessions"
+	}
+	date := localDate(started, loc)
+	device := safePathComponent(strings.TrimSpace(deviceName))
+	agent := safePathComponent(ref.Agent)
+	cwdSlug := safePathComponent(source.SessionPathComponent(ref.Cwd))
+	title := TitleSlug(ref.Title)
+	id := ShortID(ref.SourceID)
+	return fmt.Sprintf("%s/%s/%s/%s/%s/%s-%s.md", baseDir, date, device, agent, cwdSlug, title, id)
+}
+
+// ProjectNoteRelPath returns the vault-relative path for a project index note.
+func ProjectNoteRelPath(p config.Project) string {
+	note := strings.TrimSpace(p.ProjectNote)
+	if note != "" {
+		n := strings.TrimPrefix(note, "/")
+		if strings.HasSuffix(strings.ToLower(n), ".md") {
+			return n
+		}
+		return n + ".md"
+	}
+	return "02-Projects/" + sanitizeFilename(p.Name) + ".md"
+}
+
+func wikilink(pathWithoutExt, display string) string {
+	display = strings.ReplaceAll(display, "|", "-")
+	display = strings.ReplaceAll(display, "]", ")")
+	return "[[" + pathWithoutExt + "|" + display + "]]"
+}
+
+func trimMD(path string) string {
+	return strings.TrimSuffix(path, ".md")
+}
+
+func safePathComponent(s string) string {
+	if s == "" {
+		return "unknown"
+	}
+	if s == "." || s == ".." {
+		var b strings.Builder
+		for _, r := range s {
+			fmt.Fprintf(&b, "~%06X", r)
+		}
+		return b.String()
+	}
+	var b strings.Builder
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.' || r == '~' {
+			b.WriteRune(r)
+		} else {
+			fmt.Fprintf(&b, "~%06X", r)
+		}
+	}
+	raw := b.String()
+	if len(raw) > 180 {
+		sum := sha256.Sum256([]byte(s))
+		return raw[:150] + "-" + hex.EncodeToString(sum[:8])
+	}
+	return raw
+}
+
+func MessageAnchor(messageID string) string {
+	base := sanitizeAnchor(messageID)
+	if len(base) > 64 {
+		sum := sha256.Sum256([]byte(messageID))
+		base = strings.Trim(base[:40], "-") + "-" + hex.EncodeToString(sum[:4])
+	}
+	return "s2o-" + base
+}
+
+func sanitizeAnchor(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(s) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('-')
+		}
+	}
+	out := strings.Trim(b.String(), "-")
+	if out == "" {
+		return "message"
+	}
+	return out
+}
+
+func anchorForMessage(m model.Message) string {
+	if strings.TrimSpace(m.Anchor) != "" {
+		return strings.TrimSpace(m.Anchor)
+	}
+	return MessageAnchor(m.ID)
+}
+
+// RenderRawNote renders a complete raw session Markdown note.
+func RenderRawNote(in RawNoteInput) (string, error) {
+	loc := locOrUTC(in.Location)
+	started := in.Ref.CreatedAt
+	if started.IsZero() && len(in.Messages) > 0 {
+		started = in.Messages[0].Time
+	}
+	if started.IsZero() {
+		started = time.Unix(0, 0).UTC()
+	}
+	ended := started
+	for i := len(in.Messages) - 1; i >= 0; i-- {
+		if !in.Messages[i].Time.IsZero() {
+			ended = in.Messages[i].Time
+			break
+		}
+	}
+	title := strings.TrimSpace(in.Ref.Title)
+	if title == "" {
+		title = fmt.Sprintf("%s 会话 %s", in.Ref.Agent, started.In(loc).Format("2006-01-02 15:04"))
+	}
+	tags := make([]string, 0, len(in.Matches))
+	for _, m := range in.Matches {
+		tags = append(tags, m.Concept.Tag)
+	}
+
+	fm := frontmatter{
+		Type:       "session",
+		Agent:      in.Ref.Agent,
+		SessionID:  in.Ref.SourceID,
+		Project:    in.Project.Name,
+		Date:       localDate(started, loc),
+		StartedAt:  started.In(loc).Format(time.RFC3339),
+		EndedAt:    ended.In(loc).Format(time.RFC3339),
+		SourcePath: in.Ref.SourcePath,
+		Tags:       tags,
+		S2OSchema:  SchemaVersion,
+	}
+	head, err := frontmatterBlock(fm)
+	if err != nil {
+		return "", err
+	}
+
+	msgIndex := map[string]int{}
+	anchorByID := map[string]string{}
+	for i, m := range in.Messages {
+		if _, ok := msgIndex[m.ID]; !ok {
+			msgIndex[m.ID] = i + 1
+			anchorByID[m.ID] = anchorForMessage(m)
+		}
+	}
+
+	var b strings.Builder
+	b.WriteString(head)
+	b.WriteString("\n# " + title + "\n\n")
+	b.WriteString(fmt.Sprintf("- 时间: %s ~ %s\n", started.In(loc).Format(time.RFC3339), ended.In(loc).Format(time.RFC3339)))
+	if in.Project.Name != "" {
+		projectNote := trimMD(ProjectNoteRelPath(in.Project))
+		b.WriteString(fmt.Sprintf("- 项目: %s\n", wikilink(projectNote, in.Project.Name)))
+	}
+	b.WriteString(fmt.Sprintf("- 原始会话: `%s`\n", in.Ref.SourcePath))
+	if len(in.RedactionCounts) > 0 {
+		b.WriteString("- 脱敏统计: " + formatCounts(in.RedactionCounts) + "\n")
+	}
+	b.WriteString("\n## 知识关联\n\n")
+	if len(in.Matches) == 0 {
+		b.WriteString("（未命中词汇表概念）\n")
+	} else {
+		rawPathNoExt := trimMD(RawNoteRelPath(in.Ref, in.DeviceName, loc, started, in.RawSessionsDir))
+		for _, m := range in.Matches {
+			b.WriteString(fmt.Sprintf("- %s", wikilink(trimMD(m.Concept.Target), m.Concept.Name)))
+			var refs []string
+			for _, id := range m.Evidence {
+				if n, ok := msgIndex[id]; ok {
+					anchor := anchorByID[id]
+					if anchor == "" {
+						anchor = MessageAnchor(id)
+					}
+					refs = append(refs, wikilink(fmt.Sprintf("%s#^%s", rawPathNoExt, anchor), fmt.Sprintf("消息 %d", n)))
+				}
+			}
+			if len(refs) > 0 {
+				b.WriteString(" — 证据: " + strings.Join(refs, "、"))
+			}
+			b.WriteString("\n")
+		}
+	}
+	b.WriteString("\n## 对话\n\n")
+	for i, m := range in.Messages {
+		clock := ""
+		if !m.Time.IsZero() {
+			clock = " · " + m.Time.In(loc).Format("15:04:05")
+		}
+		b.WriteString(fmt.Sprintf("### 消息 %d · %s%s\n\n", i+1, m.Role, clock))
+		text := strings.TrimRight(m.Text, "\n")
+		b.WriteString(text)
+		b.WriteString("\n^" + anchorForMessage(m) + "\n\n")
+	}
+	return strings.TrimRight(b.String(), "\n") + "\n", nil
+}
+
+func formatCounts(counts map[string]int) string {
+	keys := make([]string, 0, len(counts))
+	for k := range counts {
+		keys = append(keys, k)
+	}
+	// simple deterministic sort without importing extra packages in caller paths
+	for i := 0; i < len(keys); i++ {
+		for j := i + 1; j < len(keys); j++ {
+			if keys[j] < keys[i] {
+				keys[i], keys[j] = keys[j], keys[i]
+			}
+		}
+	}
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, fmt.Sprintf("%s=%d", k, counts[k]))
+	}
+	return strings.Join(parts, ", ")
+}
+
+type ProjectSession struct {
+	RelPath string
+	Title   string
+	Date    string
+	Agent   string
+}
+
+type ProjectNoteInput struct {
+	Project  config.Project
+	Sessions []ProjectSession
+	Concepts []knowledge.Concept
+}
+
+type projectFrontmatter struct {
+	Type      string   `yaml:"type"`
+	Project   string   `yaml:"project"`
+	Path      string   `yaml:"path,omitempty"`
+	Tags      []string `yaml:"tags"`
+	S2OSchema int      `yaml:"s2o_schema"`
+}
+
+// RenderProjectNote renders a project index note with sessions and topics.
+func RenderProjectNote(in ProjectNoteInput) (string, error) {
+	fm := projectFrontmatter{
+		Type:      "project",
+		Project:   in.Project.Name,
+		Path:      in.Project.Path,
+		Tags:      []string{"项目"},
+		S2OSchema: SchemaVersion,
+	}
+	head, err := frontmatterBlock(fm)
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	b.WriteString(head)
+	b.WriteString("\n# " + in.Project.Name + "\n\n")
+	if in.Project.Path != "" {
+		b.WriteString("- 路径: `" + in.Project.Path + "`\n")
+	}
+	if in.Project.ProjectNote != "" {
+		b.WriteString("- 说明页: `" + in.Project.ProjectNote + "`\n")
+	}
+	b.WriteString("\n## 会话索引\n\n")
+	if len(in.Sessions) == 0 {
+		b.WriteString("（暂无会话）\n")
+	} else {
+		for _, s := range in.Sessions {
+			title := s.Title
+			if title == "" {
+				title = s.RelPath
+			}
+			b.WriteString(fmt.Sprintf("- %s %s (%s) — %s\n", s.Date, wikilink(trimMD(s.RelPath), title), s.Agent, "`"+s.RelPath+"`"))
+		}
+	}
+	b.WriteString("\n## 知识主题\n\n")
+	if len(in.Concepts) == 0 {
+		b.WriteString("（暂无知识主题）\n")
+	} else {
+		for _, c := range in.Concepts {
+			b.WriteString(fmt.Sprintf("- %s（%s）\n", wikilink(trimMD(c.Target), c.Name), c.Tag))
+		}
+	}
+	return strings.TrimRight(b.String(), "\n") + "\n", nil
+}
+
+// ParseFrontmatter extracts the YAML frontmatter of a rendered note.
+func ParseFrontmatter(markdown string) (map[string]any, error) {
+	if !strings.HasPrefix(markdown, "---\n") {
+		return nil, fmt.Errorf("missing frontmatter delimiter")
+	}
+	rest := markdown[len("---\n"):]
+	end := strings.Index(rest, "\n---\n")
+	if end < 0 {
+		return nil, fmt.Errorf("missing closing frontmatter delimiter")
+	}
+	var out map[string]any
+	if err := yaml.Unmarshal([]byte(rest[:end]), &out); err != nil {
+		return nil, fmt.Errorf("parse frontmatter: %w", err)
+	}
+	return out, nil
+}

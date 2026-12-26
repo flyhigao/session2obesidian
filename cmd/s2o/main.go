@@ -1,0 +1,682 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/flyhigao/session2obesidian/internal/app"
+	"github.com/flyhigao/session2obesidian/internal/config"
+	"github.com/flyhigao/session2obesidian/internal/redact"
+)
+
+const version = "0.1.0-p0"
+
+func main() {
+	os.Exit(run(os.Args[1:]))
+}
+
+func run(args []string) int {
+	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
+		printHelp()
+		return 0
+	}
+	if args[0] == "version" || args[0] == "--version" || args[0] == "-v" {
+		fmt.Println("s2o", version)
+		return 0
+	}
+	cmd := args[0]
+	rest := args[1:]
+	var code int
+	switch cmd {
+	case "init":
+		code = cmdInit(rest)
+	case "scan":
+		code = cmdScan(rest)
+	case "history":
+		code = cmdHistory(rest)
+	case "override":
+		code = cmdOverride(rest)
+	case "sync":
+		code = cmdSync(rest)
+	case "status":
+		code = cmdStatus(rest)
+	default:
+		fmt.Fprintf(os.Stderr, "unknown command %q\n\n", cmd)
+		printHelp()
+		return 2
+	}
+	return code
+}
+
+func printHelp() {
+	fmt.Print(`s2o - Session2Obsidian P0
+
+Usage:
+  s2o init --vault <absolute-path> --project <name>=<path> [options]
+  s2o scan [--preview] [--config <path>] [--json]
+  s2o history preview --session <id> [--config <path>] [--json]
+  s2o history approve --session <id> [--config <path>] [--json]
+  s2o override --session <id> --message <id|seq> [--action exclude|include|clear] [--reason text]
+               [--config <path>] [--json]
+  s2o override --session <id> --concept <concept-id> [--action include|exclude|clear] [--reason text]
+               [--config <path>] [--json]
+  s2o sync [--message <text>] [--config <path>] [--json]
+  s2o status [--config <path>] [--json]
+
+init options:
+  --name <device-name>       Device name (default: hostname)
+  --timezone <IANA-zone>     Timezone (default: auto-detected)
+  --vault-repo <path>        Alias for --vault
+  --raw-dir <relative-path>  Raw notes directory inside vault (default: raw-sessions)
+  --pi-root <path>           Pi sessions root (default: PI_CODING_AGENT_SESSION_DIR or ~/.pi/agent/sessions)
+  --dsh-home <path>          DSH home (default: DSH_HOME or ~/.dsh); repeatable for backup roots
+  --agent-dump <path>        agent-dump binary path (default: PATH or ~/.local/bin/agent-dump)
+  --project <name>=<path>    Project mapping; repeatable
+  --project-note <name>=<rel-path>  Override project note path; repeatable
+  --tech <list>              Extra technology stack, comma separated; repeatable
+  --remote <name|url|path>   Git remote (default: origin)
+  --branch <name>            Git branch (default: main)
+  --git-name <name>          Git user.name for local commits
+  --git-email <email>        Git user.email for local commits
+  --force                    Replace existing config.yaml
+  --config <path>            Config path (default: $XDG_CONFIG_HOME/s2o/config.yaml or ~/.config/s2o/config.yaml)
+  --json                     JSON output
+
+P0 never initializes/pushes remotes automatically, never runs git
+reset/rebase/force-push, and auto-archives non-empty sessions on scan.
+`)
+}
+
+type argMap struct {
+	vals map[string][]string
+	b    map[string]bool
+	pos  []string
+}
+
+func parseArgs(args []string, valueFlags, boolFlags []string) (*argMap, error) {
+	values := map[string]bool{}
+	for _, f := range valueFlags {
+		values[f] = true
+	}
+	bools := map[string]bool{}
+	for _, f := range boolFlags {
+		bools[f] = true
+	}
+	out := &argMap{vals: map[string][]string{}, b: map[string]bool{}}
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			out.pos = append(out.pos, args[i+1:]...)
+			break
+		}
+		if !strings.HasPrefix(a, "-") || a == "-" {
+			out.pos = append(out.pos, a)
+			continue
+		}
+		name := strings.TrimLeft(a, "-")
+		val := ""
+		hasEq := false
+		if idx := strings.Index(name, "="); idx >= 0 {
+			val = name[idx+1:]
+			name = name[:idx]
+			hasEq = true
+		}
+		if bools[name] {
+			if hasEq {
+				out.b[name] = val == "true" || val == "1" || val == "yes"
+			} else {
+				out.b[name] = true
+			}
+			continue
+		}
+		if !values[name] {
+			return nil, fmt.Errorf("unknown option --%s", name)
+		}
+		if !hasEq {
+			if i+1 >= len(args) {
+				return nil, fmt.Errorf("option --%s requires a value", name)
+			}
+			i++
+			val = args[i]
+		}
+		out.vals[name] = append(out.vals[name], val)
+	}
+	return out, nil
+}
+
+func (a *argMap) get(name string) string {
+	v := a.vals[name]
+	if len(v) == 0 {
+		return ""
+	}
+	return v[len(v)-1]
+}
+
+func (a *argMap) all(name string) []string { return a.vals[name] }
+
+func (a *argMap) boolean(name string) bool { return a.b[name] }
+
+func emitJSON(v any) {
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(v)
+}
+
+func failf(format string, args ...any) int {
+	fmt.Fprintf(os.Stderr, "s2o: "+format+"\n", args...)
+	return 1
+}
+
+func nestedFlags(args []string, valueFlags, boolFlags []string) (*argMap, error) {
+	// Support global --config placed before a nested subcommand.
+	var pre []string
+	i := 0
+	for i < len(args) {
+		if args[i] == "--config" && i+1 < len(args) {
+			pre = append(pre, args[i], args[i+1])
+			i += 2
+			continue
+		}
+		break
+	}
+	return parseArgs(append(pre, args[i:]...), valueFlags, boolFlags)
+}
+
+func cmdInit(args []string) int {
+	am, err := parseArgs(args, []string{"config", "name", "device-name", "timezone", "vault", "vault-repo", "raw-dir", "pi-root", "dsh-home", "agent-dump", "project", "project-note", "tech", "remote", "branch", "git-name", "git-email"}, []string{"force", "json", "help"})
+	if err != nil {
+		return failf("%v", err)
+	}
+	if am.boolean("help") {
+		printHelp()
+		return 0
+	}
+	cfgPath, err := app.ConfigPath(am.get("config"))
+	if err != nil {
+		return failf("%v", err)
+	}
+	deviceName := am.get("name")
+	if deviceName == "" {
+		deviceName = am.get("device-name")
+	}
+	vault := am.get("vault")
+	if vault == "" {
+		vault = am.get("vault-repo")
+	}
+	noteOverrides := map[string]string{}
+	for _, spec := range am.all("project-note") {
+		idx := strings.Index(spec, "=")
+		if idx <= 0 || idx == len(spec)-1 {
+			return failf("invalid --project-note %q (want name=relative-path.md)", spec)
+		}
+		noteOverrides[strings.TrimSpace(spec[:idx])] = strings.TrimSpace(spec[idx+1:])
+	}
+	var projects []config.Project
+	for _, spec := range am.all("project") {
+		idx := strings.Index(spec, "=")
+		if idx <= 0 || idx == len(spec)-1 {
+			return failf("invalid --project %q (want name=absolute-path)", spec)
+		}
+		name := strings.TrimSpace(spec[:idx])
+		p := strings.TrimSpace(spec[idx+1:])
+		abs, err := filepath.Abs(p)
+		if err != nil {
+			return failf("resolve project path %q: %v", p, err)
+		}
+		pr := config.Project{Name: name, Path: abs, ProjectNote: noteOverrides[name]}
+		projects = append(projects, pr)
+	}
+	if len(projects) == 0 {
+		return failf("init requires at least one --project <name>=<path>")
+	}
+	var tech []string
+	for _, t := range am.all("tech") {
+		for _, part := range strings.Split(t, ",") {
+			if s := strings.TrimSpace(part); s != "" {
+				tech = append(tech, s)
+			}
+		}
+	}
+	dshHomes := am.all("dsh-home")
+	dshPrimary := ""
+	var dshExtras []string
+	if len(dshHomes) > 0 {
+		dshPrimary = dshHomes[0]
+		dshExtras = append(dshExtras, dshHomes[1:]...)
+	}
+	opts := app.InitOptions{
+		ConfigPath:     cfgPath,
+		DeviceName:     deviceName,
+		Timezone:       am.get("timezone"),
+		VaultRepo:      vault,
+		RawSessionsDir: am.get("raw-dir"),
+		PiRoot:         am.get("pi-root"),
+		DshHome:        dshPrimary,
+		DshHomes:       dshExtras,
+		AgentDump:      am.get("agent-dump"),
+		Projects:       projects,
+		TechStack:      tech,
+		Git: config.GitConfig{
+			Remote:    am.get("remote"),
+			Branch:    am.get("branch"),
+			UserName:  am.get("git-name"),
+			UserEmail: am.get("git-email"),
+		},
+		Force: am.boolean("force"),
+	}
+	res, err := app.Init(opts)
+	if err != nil {
+		return failf("%v", err)
+	}
+	if am.boolean("json") {
+		emitJSON(res)
+		return 0
+	}
+	fmt.Printf("Initialized s2o\n")
+	fmt.Printf("  config:            %s\n", res.ConfigPath)
+	fmt.Printf("  state db:          %s\n", res.DBPath)
+	fmt.Printf("  vocabulary:        %s\n", res.VocabPath)
+	fmt.Printf("  vault repo:        %s\n", res.VaultRepo)
+	fmt.Printf("  baseline at:       %s\n", res.BaselineAt)
+	fmt.Printf("  baseline main:     %d\n", res.BaselineMain)
+	fmt.Printf("  pending history:   %d\n", res.PendingHistory)
+	fmt.Printf("  duplicates:        resolved=%d blacklisted=%d skipped_empty=%d\n", res.DuplicatesResolved, res.Blacklisted, res.SkippedEmpty)
+	if len(res.Kinds) > 0 {
+		var keys []string
+		for k := range res.Kinds {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		fmt.Printf("  source kinds:")
+		for _, k := range keys {
+			fmt.Printf(" %s=%d", k, res.Kinds[k])
+		}
+		fmt.Println()
+	}
+	if len(res.Issues) > 0 {
+		fmt.Printf("  issues:            %d\n", len(res.Issues))
+		for _, is := range res.Issues {
+			fmt.Printf("    - [%s] %s: %s\n", is.Agent, is.Path, is.Error)
+		}
+	}
+	fmt.Printf("No raw notes were created. Run `s2o scan --preview` for new sessions and `s2o history preview --session <id>` for pending history.\n")
+	return 0
+}
+
+func cmdScan(args []string) int {
+	am, err := parseArgs(args, []string{"config"}, []string{"preview", "json", "help"})
+	if err != nil {
+		return failf("%v", err)
+	}
+	if am.boolean("help") {
+		printHelp()
+		return 0
+	}
+	cfgPath, err := app.ConfigPath(am.get("config"))
+	if err != nil {
+		return failf("%v", err)
+	}
+	preview := am.boolean("preview")
+	var a *app.App
+	if preview {
+		a, err = app.OpenReadOnly(cfgPath)
+	} else {
+		a, err = app.Open(cfgPath)
+	}
+	if err != nil {
+		return failf("%v", err)
+	}
+	defer a.Close()
+	res, err := a.Scan(preview)
+	if err != nil {
+		return failf("%v", err)
+	}
+	if am.boolean("json") {
+		emitJSON(res)
+		return 0
+	}
+	mode := "scan"
+	if preview {
+		mode = "scan --preview (read-only, nothing written)"
+	}
+	fmt.Printf("%s\n", mode)
+	fmt.Printf("  baseline_at=%s main=%d scanned=%d\n", res.BaselineAt, res.Main, res.Scanned)
+	fmt.Printf("  archived=%d updated=%d unchanged=%d pending_history=%d conflicts=%d\n", res.Archived, res.Updated, res.Unchanged, res.PendingHistory, res.Conflicts)
+	fmt.Printf("  duplicates_resolved=%d blacklisted=%d skipped_empty=%d\n", res.DuplicatesResolved, res.Blacklisted, res.SkippedEmpty)
+	if len(res.SkippedKinds) > 0 {
+		var keys []string
+		for k := range res.SkippedKinds {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		fmt.Printf("  skipped non-main:")
+		for _, k := range keys {
+			fmt.Printf(" %s=%d", k, res.SkippedKinds[k])
+		}
+		fmt.Println()
+	}
+	if len(res.ProjectNotesChanged) > 0 {
+		fmt.Printf("  project notes changed: %s\n", strings.Join(res.ProjectNotesChanged, ", "))
+	}
+	if len(res.Issues) > 0 {
+		fmt.Printf("  issues (%d):\n", len(res.Issues))
+		for _, is := range res.Issues {
+			id := is.SourceID
+			if id == "" {
+				id = is.Path
+			}
+			fmt.Printf("    - [%s] %s: %s\n", is.Agent, id, is.Message)
+		}
+	}
+	if preview {
+		fmt.Printf("Preview only: no notes, database rows, commits or network operations were changed.\n")
+	}
+	return 0
+}
+
+func cmdHistory(args []string) int {
+	if len(args) == 0 {
+		return failf("usage: s2o history preview|approve --session <id>")
+	}
+	sub := args[0]
+	if sub == "help" || sub == "--help" || sub == "-h" {
+		printHelp()
+		return 0
+	}
+	if sub != "preview" && sub != "approve" {
+		return failf("unknown history subcommand %q (want preview or approve)", sub)
+	}
+	am, err := nestedFlags(args[1:], []string{"config", "session"}, []string{"json", "help"})
+	if err != nil {
+		return failf("%v", err)
+	}
+	if am.boolean("help") {
+		printHelp()
+		return 0
+	}
+	key := am.get("session")
+	if key == "" && len(am.pos) > 0 {
+		key = am.pos[0]
+	}
+	if key == "" {
+		return failf("history %s requires --session <id>", sub)
+	}
+	cfgPath, err := app.ConfigPath(am.get("config"))
+	if err != nil {
+		return failf("%v", err)
+	}
+	if sub == "preview" {
+		a, err := app.OpenReadOnly(cfgPath)
+		if err != nil {
+			return failf("%v", err)
+		}
+		defer a.Close()
+		p, err := a.HistoryPreview(key)
+		if err != nil {
+			return failf("%v", err)
+		}
+		if am.boolean("json") {
+			emitJSON(p)
+			return 0
+		}
+		fmt.Printf("History preview (read-only)\n")
+		fmt.Printf("  session=%d agent=%s source_id=%s status=%s\n", p.SessionID, p.Agent, p.SourceID, p.Status)
+		fmt.Printf("  project=%s title=%s started_at=%s\n", p.Project, p.Title, p.StartedAt)
+		fmt.Printf("  snapshot_hash=%s\n", p.SnapshotHash)
+		if p.StoredSourceHash != "" && p.SourceChanged {
+			fmt.Printf("  source_changed=true stored_source_hash=%s\n", p.StoredSourceHash)
+		}
+		if p.AlreadyApproved {
+			fmt.Printf("  already_approved=true\n")
+		}
+		if len(p.RedactionCounts) > 0 {
+			fmt.Printf("  redactions=%s\n", redact.FormatCounts(p.RedactionCounts))
+		}
+		if p.Notice != "" {
+			fmt.Printf("  notice: %s\n", p.Notice)
+		}
+		fmt.Printf("  messages=%d excluded=%d\n", len(p.Messages), p.ExcludedCount)
+		for _, m := range p.Messages {
+			flags := ""
+			if m.Excluded {
+				flags = " [excluded]"
+			} else if m.AlwaysInclude {
+				flags = " [always-included]"
+			}
+			fmt.Printf("    [%d] %s id=%s%s: %s\n", m.Seq, m.Role, m.ID, flags, strings.ReplaceAll(m.Text, "\n", "\\n"))
+		}
+		if len(p.Knowledge) > 0 {
+			fmt.Printf("  knowledge:\n")
+			for _, m := range p.Knowledge {
+				fmt.Printf("    - %s (%s)\n", m.Concept.Name, m.Concept.ID)
+			}
+		}
+		return 0
+	}
+	// approve writes
+	a, err := app.Open(cfgPath)
+	if err != nil {
+		return failf("%v", err)
+	}
+	defer a.Close()
+	res, err := a.HistoryApprove(key)
+	if err != nil {
+		return failf("%v", err)
+	}
+	if am.boolean("json") {
+		emitJSON(res)
+		return 0
+	}
+	if res.AlreadyApproved {
+		fmt.Printf("Session %d is already approved for snapshot %s\n", res.SessionID, res.SnapshotHash)
+		fmt.Printf("  raw note: %s\n", res.RawPath)
+		return 0
+	}
+	fmt.Printf("Approved history session %d (%s/%s)\n", res.SessionID, res.Agent, res.SourceID)
+	fmt.Printf("  snapshot_hash: %s\n", res.SnapshotHash)
+	fmt.Printf("  raw note:      %s\n", res.RawPath)
+	fmt.Printf("  messages:      %d (excluded %d)\n", res.MessageCount, res.ExcludedCount)
+	if len(res.Concepts) > 0 {
+		fmt.Printf("  concepts:      %s\n", strings.Join(res.Concepts, ", "))
+	}
+	if res.ProjectNotePath != "" {
+		if res.ProjectNoteError != "" {
+			fmt.Printf("  project note warning: %s\n", res.ProjectNoteError)
+		} else {
+			fmt.Printf("  project note:  %s (changed=%v)\n", res.ProjectNotePath, res.ProjectNoteChanged)
+		}
+	}
+	return 0
+}
+
+func cmdOverride(args []string) int {
+	am, err := parseArgs(args, []string{"config", "session", "message", "concept", "action", "reason"}, []string{"json", "help"})
+	if err != nil {
+		return failf("%v", err)
+	}
+	if am.boolean("help") {
+		printHelp()
+		return 0
+	}
+	// Positional fallbacks: override <session> <message> [action]
+	pos := am.pos
+	session := am.get("session")
+	if session == "" && len(pos) > 0 {
+		session = pos[0]
+		pos = pos[1:]
+	}
+	msg := am.get("message")
+	concept := am.get("concept")
+	action := am.get("action")
+	if msg == "" && concept == "" && len(pos) > 0 {
+		msg = pos[0]
+		pos = pos[1:]
+	}
+	if action == "" && concept == "" && len(pos) > 0 {
+		action = pos[0]
+	}
+	if session == "" {
+		return failf("override requires --session <id>")
+	}
+	if msg == "" && concept == "" {
+		return failf("override requires --message <id|seq> or --concept <concept-id>")
+	}
+	if msg != "" && concept != "" {
+		return failf("override accepts either --message or --concept, not both")
+	}
+	cfgPath, err := app.ConfigPath(am.get("config"))
+	if err != nil {
+		return failf("%v", err)
+	}
+	a, err := app.Open(cfgPath)
+	if err != nil {
+		return failf("%v", err)
+	}
+	defer a.Close()
+	var res *app.OverrideResult
+	if concept != "" {
+		res, err = a.OverrideConcept(session, concept, action, am.get("reason"))
+	} else {
+		res, err = a.OverrideMessage(session, msg, action, am.get("reason"))
+	}
+	if err != nil {
+		return failf("%v", err)
+	}
+	if am.boolean("json") {
+		emitJSON(res)
+		return 0
+	}
+	fmt.Printf("Override saved\n")
+	fmt.Printf("  session=%d %s/%s kind=%s target=%s action=%s\n", res.SessionID, res.Agent, res.SourceID, res.Kind, res.Target, res.Action)
+	fmt.Printf("  status=%s note_updated=%v\n", res.Status, res.NoteUpdated)
+	if res.RawPath != "" {
+		fmt.Printf("  raw note: %s\n", res.RawPath)
+	}
+	if res.ProjectNoteError != "" {
+		fmt.Printf("  project note warning: %s\n", res.ProjectNoteError)
+	}
+	return 0
+}
+
+func cmdSync(args []string) int {
+	am, err := parseArgs(args, []string{"config", "message"}, []string{"json", "help"})
+	if err != nil {
+		return failf("%v", err)
+	}
+	if am.boolean("help") {
+		printHelp()
+		return 0
+	}
+	cfgPath, err := app.ConfigPath(am.get("config"))
+	if err != nil {
+		return failf("%v", err)
+	}
+	a, err := app.Open(cfgPath)
+	if err != nil {
+		return failf("%v", err)
+	}
+	defer a.Close()
+	res, err := a.Sync(context.Background(), am.get("message"))
+	if err != nil {
+		if res != nil {
+			if am.boolean("json") {
+				emitJSON(res)
+			} else {
+				fmt.Fprintf(os.Stderr, "sync failed (txn=%d status=%s commit=%s)\n", res.TxnID, res.Status, res.Commit)
+			}
+		}
+		return failf("%v", err)
+	}
+	if am.boolean("json") {
+		emitJSON(res)
+		return 0
+	}
+	fmt.Printf("Sync complete\n")
+	fmt.Printf("  txn: %d status=%s\n", res.TxnID, res.Status)
+	if res.Commit != "" {
+		fmt.Printf("  commit: %s\n", res.Commit)
+	}
+	fmt.Printf("  committed=%v pushed=%v pulled=%v\n", res.Committed, res.Pushed, res.Pulled)
+	if res.Message != "" {
+		fmt.Printf("  message: %s\n", res.Message)
+	}
+	fmt.Printf("  managed paths: %d\n", len(res.Paths))
+	return 0
+}
+
+func cmdStatus(args []string) int {
+	am, err := parseArgs(args, []string{"config"}, []string{"json", "help"})
+	if err != nil {
+		return failf("%v", err)
+	}
+	if am.boolean("help") {
+		printHelp()
+		return 0
+	}
+	cfgPath, err := app.ConfigPath(am.get("config"))
+	if err != nil {
+		return failf("%v", err)
+	}
+	a, err := app.OpenReadOnly(cfgPath)
+	if err != nil {
+		return failf("%v", err)
+	}
+	defer a.Close()
+	res, err := a.Status()
+	if err != nil {
+		return failf("%v", err)
+	}
+	if am.boolean("json") {
+		emitJSON(res)
+		return 0
+	}
+	fmt.Printf("s2o status\n")
+	fmt.Printf("  device=%s timezone=%s\n", res.DeviceName, res.Timezone)
+	fmt.Printf("  vault=%s\n", res.VaultRepo)
+	fmt.Printf("  config=%s\n", res.ConfigPath)
+	fmt.Printf("  baseline_at=%s\n", res.BaselineAt)
+	fmt.Printf("  managed_files=%d\n", res.ManagedFiles)
+	var keys []string
+	for k := range res.StatusCounts {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	fmt.Printf("  sessions:")
+	for _, k := range keys {
+		fmt.Printf(" %s=%d", k, res.StatusCounts[k])
+	}
+	fmt.Println()
+	if len(res.PendingHistory) > 0 {
+		fmt.Printf("  pending history (%d):\n", len(res.PendingHistory))
+		for _, p := range res.PendingHistory {
+			fmt.Printf("    - session=%d %s/%s project=%s title=%s started=%s\n", p.ID, p.Agent, p.SourceID, p.Project, p.Title, p.StartedAt)
+		}
+	}
+	if len(res.Conflicts) > 0 {
+		fmt.Printf("  conflicts (%d):\n", len(res.Conflicts))
+		for _, c := range res.Conflicts {
+			fmt.Printf("    - %s\n", c)
+		}
+	}
+	if res.LatestGitTxn != nil {
+		t := res.LatestGitTxn
+		fmt.Printf("  latest git txn: id=%d kind=%s status=%s commit=%s message=%s\n", t.ID, t.Kind, t.Status, t.CommitID, t.Message)
+		if t.Error != "" {
+			fmt.Printf("    error: %s\n", strings.ReplaceAll(t.Error, "\n", " | "))
+		}
+	} else {
+		fmt.Printf("  latest git txn: none\n")
+	}
+	return 0
+}
+
+var _ = errors.New
+var _ = flag.ErrHelp
