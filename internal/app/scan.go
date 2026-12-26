@@ -99,6 +99,75 @@ func (a *App) rawPathFor(ps *PreparedSession) string {
 	return render.RawNoteRelPath(ps.Ref, a.Cfg.DeviceName, a.Loc, preparedStart(ps), a.Cfg.RawSessionsDir)
 }
 
+func (a *App) rawPathCandidatesFor(ps *PreparedSession) []string {
+	return render.RawNoteRelPathCandidates(ps.Ref, a.Cfg.DeviceName, a.Loc, preparedStart(ps), a.Cfg.RawSessionsDir)
+}
+
+// allocateRawPath picks the first candidate path not owned by another session.
+// Writability checks happen later in the normal render path so untracked files
+// and manual edits remain conflicts (and new pending sessions are retained).
+func (a *App) allocateRawPath(ps *PreparedSession, owners map[string]int64, selfID int64) (string, error) {
+	candidates := a.rawPathCandidatesFor(ps)
+	for _, candidate := range candidates {
+		if owner, ok := owners[candidate]; ok {
+			if selfID == 0 || owner != selfID {
+				continue
+			}
+		}
+		owners[candidate] = selfID
+		return candidate, nil
+	}
+	return "", fmt.Errorf("no collision-free raw note path available (tried %d variants)", len(candidates))
+}
+
+// choosePathKeeper chooses which session keeps a raw path shared by multiple
+// sessions. Prefer the session whose stored note hash matches the current file,
+// then a session still present as main in the inventory, then the latest one.
+func (a *App) choosePathKeeper(path string, group []store.Session, mainKeys map[string]bool) store.Session {
+	diskHash := ""
+	if full, err := a.safeVaultPath(path); err == nil {
+		if b, err := os.ReadFile(full); err == nil {
+			diskHash = store.FileSHA256(b)
+		}
+	}
+	managedHash := ""
+	if a.Store != nil {
+		if h, _, ok, err := a.Store.GetManagedFile(path); err == nil && ok {
+			managedHash = h
+		}
+	}
+	hashRank := func(sess store.Session) int {
+		if diskHash != "" && sess.NoteHash == diskHash {
+			return 2
+		}
+		if managedHash != "" && sess.NoteHash == managedHash {
+			return 1
+		}
+		return 0
+	}
+	better := func(candidate, best store.Session) bool {
+		cr, br := hashRank(candidate), hashRank(best)
+		if cr != br {
+			return cr > br
+		}
+		cm, bm := mainKeys[sourceKey(candidate.Agent, candidate.SourceID)], mainKeys[sourceKey(best.Agent, best.SourceID)]
+		if cm != bm {
+			return cm
+		}
+		if candidate.UpdatedAt != best.UpdatedAt {
+			return candidate.UpdatedAt > best.UpdatedAt
+		}
+		return candidate.ID > best.ID
+	}
+	best := group[0]
+	for _, candidate := range group[1:] {
+		if better(candidate, best) {
+			best = candidate
+		}
+	}
+	return best
+}
+
 func (a *App) sessionProject(ref model.SessionRef, existing *store.Session) (string, bool) {
 	if p, ok := a.Cfg.FindProject(ref.Cwd); ok {
 		return p.Name, true
@@ -168,6 +237,40 @@ func (a *App) Scan(preview bool) (*ScanResult, error) {
 	}
 	res.Main = len(uniqueMain)
 	res.DuplicatesResolved = len(duplicates)
+
+	// Reserve existing raw paths before processing, and repair any historical
+	// duplicate assignment (e.g. two distinct session ids sharing the first 8
+	// short-id characters).
+	allSessions := []store.Session{}
+	if a.Store != nil {
+		var err error
+		allSessions, err = a.Store.ListSessions()
+		if err != nil {
+			return nil, err
+		}
+	}
+	pathOwners := map[string]int64{}
+	collisionLosers := map[int64]bool{}
+	pathGroups := map[string][]store.Session{}
+	for _, sess := range allSessions {
+		if sess.RawPath != "" {
+			pathGroups[sess.RawPath] = append(pathGroups[sess.RawPath], sess)
+		}
+	}
+	for path, group := range pathGroups {
+		if len(group) == 1 {
+			pathOwners[path] = group[0].ID
+			continue
+		}
+		keeper := a.choosePathKeeper(path, group, mainKeys)
+		pathOwners[path] = keeper.ID
+		for _, sess := range group {
+			if sess.ID != keeper.ID {
+				collisionLosers[sess.ID] = true
+			}
+		}
+	}
+
 	for _, ref := range uniqueMain {
 		ps, err := a.Prepare(ref)
 		if err != nil {
@@ -207,12 +310,30 @@ func (a *App) Scan(preview bool) (*ScanResult, error) {
 			res.addIssue(ref.Agent, ref.SourceID, ref.SourcePath, "unclassified project: no configured project path matches session cwd; skipped")
 			continue
 		}
-		rawPath := ""
+		oldRawPath := ""
 		if existing != nil {
-			rawPath = existing.RawPath
+			oldRawPath = existing.RawPath
 		}
-		if rawPath == "" {
-			rawPath = a.rawPathFor(ps)
+		rawPath := oldRawPath
+		pathReassigned := false
+		if existing == nil || oldRawPath == "" || collisionLosers[existing.ID] {
+			selfID := int64(0)
+			if existing != nil {
+				selfID = existing.ID
+			}
+			allocated, aerr := a.allocateRawPath(ps, pathOwners, selfID)
+			if aerr != nil {
+				res.Conflicts++
+				res.addIssue(ref.Agent, ref.SourceID, ref.SourcePath, aerr.Error())
+				continue
+			}
+			if existing != nil && oldRawPath != "" && oldRawPath != allocated {
+				pathReassigned = true
+			}
+			rawPath = allocated
+			if existing != nil {
+				existing.RawPath = rawPath
+			}
 		}
 		if preview {
 			if cerr := a.checkNoteWritable(rawPath); cerr != nil {
@@ -220,9 +341,9 @@ func (a *App) Scan(preview bool) (*ScanResult, error) {
 				res.addIssue(ref.Agent, ref.SourceID, ref.SourcePath, "would conflict: "+cerr.Error())
 				continue
 			}
-			if existing == nil || existing.RawPath == "" || existing.Status == store.StatusPendingHistory {
+			if existing == nil || oldRawPath == "" || existing.Status == store.StatusPendingHistory {
 				res.Archived++
-			} else if ps.SourceHash != existing.SourceHash || existing.Project != projectName {
+			} else if pathReassigned || ps.SourceHash != existing.SourceHash || existing.Project != projectName {
 				res.Updated++
 			} else {
 				res.Unchanged++
@@ -277,10 +398,7 @@ func (a *App) Scan(preview bool) (*ScanResult, error) {
 		oldProject := existing.Project
 		projectChanged := oldProject != projectName
 		sourceChanged := ps.SourceHash != existing.SourceHash
-		wasPending := existing.Status == store.StatusPendingHistory || existing.RawPath == ""
-		if existing.RawPath == "" {
-			existing.RawPath = rawPath
-		}
+		wasPending := existing.Status == store.StatusPendingHistory || oldRawPath == ""
 		newStarted := existing.StartedAt
 		if newStarted == "" {
 			newStarted = formatSessionTime(preparedStart(ps))
@@ -292,7 +410,7 @@ func (a *App) Scan(preview bool) (*ScanResult, error) {
 			existing.Project = projectName
 			existing.StartedAt = newStarted
 		}
-		if !wasPending && !sourceChanged && !projectChanged {
+		if !wasPending && !sourceChanged && !projectChanged && !pathReassigned {
 			if cerr := a.checkNoteWritable(existing.RawPath); cerr != nil {
 				res.Conflicts++
 				res.addIssue(ref.Agent, ref.SourceID, ref.SourcePath, cerr.Error())

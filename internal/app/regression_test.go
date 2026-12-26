@@ -441,3 +441,51 @@ func TestScanSkipsEmptyNewSessionUntilContent(t *testing.T) {
 		t.Fatalf("session=%+v err=%v", sess, err)
 	}
 }
+
+func TestScanCollidingShortIDsGetDistinctPaths(t *testing.T) {
+	e := setupRegressionEnv(t)
+	a := e.initApp(t)
+	defer a.Close()
+
+	created := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	id1 := "01a11a20-c465-73d1-9511-5b3c380ef38f"
+	id2 := "01a11a20-f1d6-7753-9ae3-a614b7fa0da9"
+	msgs := []piMsg{{id: "u1", role: "user", text: "same title for both sessions", at: created.Add(time.Second)}}
+	writePiSession(t, e.piRoot, "collision-a.jsonl", id1, e.projectDir, created, msgs, nil)
+	writePiSession(t, e.piRoot, "collision-b.jsonl", id2, e.projectDir, created, msgs, nil)
+
+	scan, err := a.Scan(false)
+	if err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	if scan.Conflicts != 0 || scan.Archived != 2 || len(scan.Issues) != 0 {
+		t.Fatalf("scan collision=%+v", scan)
+	}
+	s1, err := a.Store.GetSessionBySource("pi", id1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2, err := a.Store.GetSessionBySource("pi", id2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s1.RawPath == s2.RawPath {
+		t.Fatalf("colliding sessions shared raw path %q", s1.RawPath)
+	}
+	if !strings.HasSuffix(s1.RawPath, "-01a11a20.md") {
+		t.Fatalf("first session path=%q", s1.RawPath)
+	}
+	if !strings.HasSuffix(s2.RawPath, "-01a11a20-f1d.md") {
+		t.Fatalf("second session path=%q", s2.RawPath)
+	}
+	for _, sess := range []*store.Session{s1, s2} {
+		full := filepath.Join(e.vault, filepath.FromSlash(sess.RawPath))
+		data, err := os.ReadFile(full)
+		if err != nil {
+			t.Fatalf("read %s: %v", full, err)
+		}
+		if !strings.Contains(string(data), sess.SourceID) {
+			t.Fatalf("note %s does not contain source id %s", sess.RawPath, sess.SourceID)
+		}
+	}
+}

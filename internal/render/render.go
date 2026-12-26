@@ -109,9 +109,7 @@ func TitleSlug(title string) string {
 	return out
 }
 
-// ShortID returns a compact filename-safe session identifier (first 8
-// alphanumeric/hyphen characters of the source id).
-func ShortID(id string) string {
+func sanitizedID(id string) string {
 	s := strings.ToLower(strings.TrimSpace(id))
 	s = strings.TrimPrefix(s, "session-")
 	var b strings.Builder
@@ -122,26 +120,74 @@ func ShortID(id string) string {
 			b.WriteByte('-')
 		}
 	}
-	out := strings.Trim(b.String(), "-")
+	return strings.Trim(b.String(), "-")
+}
+
+func fallbackShortID(id string) string {
+	sum := sha256.Sum256([]byte(id))
+	return "session-" + hex.EncodeToString(sum[:4])
+}
+
+// ShortIDWithLimit returns a filename-safe session identifier, using at most
+// limit characters of the sanitized source id.
+func ShortIDWithLimit(id string, limit int) string {
+	out := sanitizedID(id)
 	if out == "" {
-		sum := sha256.Sum256([]byte(id))
-		return "session-" + hex.EncodeToString(sum[:4])
+		return fallbackShortID(id)
 	}
 	r := []rune(out)
-	if len(r) > 8 {
-		r = r[:8]
+	if limit > 0 && len(r) > limit {
+		r = r[:limit]
 	}
 	out = strings.Trim(string(r), "-")
 	if out == "" {
-		sum := sha256.Sum256([]byte(id))
-		return "session-" + hex.EncodeToString(sum[:4])
+		return fallbackShortID(id)
 	}
+	return out
+}
+
+// ShortID returns a compact filename-safe session identifier (first 8
+// alphanumeric/hyphen characters of the source id).
+func ShortID(id string) string {
+	return ShortIDWithLimit(id, 8)
+}
+
+// ShortIDCandidates returns progressively longer, collision-resistant
+// filename-safe identifiers for a source id. The first candidate is ShortID(id).
+func ShortIDCandidates(id string) []string {
+	full := sanitizedID(id)
+	if full == "" {
+		return []string{fallbackShortID(id)}
+	}
+	limits := []int{8, 12, 16, 20, 24, 32}
+	seen := map[string]bool{}
+	out := make([]string, 0, len(limits)+2)
+	add := func(v string) {
+		v = strings.Trim(v, "-")
+		if v == "" {
+			v = fallbackShortID(id)
+		}
+		if seen[v] {
+			return
+		}
+		seen[v] = true
+		out = append(out, v)
+	}
+	for _, limit := range limits {
+		add(ShortIDWithLimit(id, limit))
+	}
+	add(full)
+	add(fallbackShortID(id))
 	return out
 }
 
 // RawNoteRelPath returns the vault-relative path for a raw session note:
 // <baseDir>/<date>/<device>/<agent>/<cwd-slug>/<title-slug>-<short-id>.md
 func RawNoteRelPath(ref model.SessionRef, deviceName string, loc *time.Location, fallback time.Time, baseDir string) string {
+	return rawNoteRelPathWithID(ref, deviceName, loc, fallback, baseDir, ShortID(ref.SourceID))
+}
+
+func rawNoteRelPathWithID(ref model.SessionRef, deviceName string, loc *time.Location, fallback time.Time, baseDir, id string) string {
 	started := ref.CreatedAt
 	if started.IsZero() {
 		started = fallback
@@ -158,8 +204,18 @@ func RawNoteRelPath(ref model.SessionRef, deviceName string, loc *time.Location,
 	agent := safePathComponent(ref.Agent)
 	cwdSlug := safePathComponent(source.SessionPathComponent(ref.Cwd))
 	title := TitleSlug(ref.Title)
-	id := ShortID(ref.SourceID)
 	return fmt.Sprintf("%s/%s/%s/%s/%s/%s-%s.md", baseDir, date, device, agent, cwdSlug, title, id)
+}
+
+// RawNoteRelPathCandidates returns raw note paths with progressively longer
+// short IDs, all sharing the same date/device/agent/cwd/title path segments.
+func RawNoteRelPathCandidates(ref model.SessionRef, deviceName string, loc *time.Location, fallback time.Time, baseDir string) []string {
+	ids := ShortIDCandidates(ref.SourceID)
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, rawNoteRelPathWithID(ref, deviceName, loc, fallback, baseDir, id))
+	}
+	return out
 }
 
 // ProjectNoteRelPath returns the vault-relative path for a project index note.

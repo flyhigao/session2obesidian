@@ -56,3 +56,31 @@ func TestTitleSlugAndShortID(t *testing.T) {
 		t.Fatal("ShortID empty returned empty")
 	}
 }
+
+func TestShortIDCandidatesAvoidSharedPrefix(t *testing.T) {
+	a := ShortIDCandidates("01a11a20-c465-73d1-9511-5b3c380ef38f")
+	b := ShortIDCandidates("01a11a20-f1d6-7753-9ae3-a614b7fa0da9")
+	if len(a) < 2 || len(b) < 2 {
+		t.Fatalf("expected multiple candidates: a=%v b=%v", a, b)
+	}
+	if a[0] != b[0] || a[0] != "01a11a20" {
+		t.Fatalf("first candidates should share the 8-char prefix, got a=%v b=%v", a, b)
+	}
+	if a[1] == b[1] {
+		t.Fatalf("second candidates should differ, both=%q", a[1])
+	}
+	ref := model.SessionRef{
+		Agent:     "pi",
+		SourceID:  "01a11a20-c465-73d1-9511-5b3c380ef38f",
+		Cwd:       "/home/gao",
+		Title:     "test",
+		CreatedAt: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
+	}
+	paths := RawNoteRelPathCandidates(ref, "dev", time.UTC, ref.CreatedAt, "raw-sessions")
+	if len(paths) != len(a) {
+		t.Fatalf("candidate paths=%d ids=%d", len(paths), len(a))
+	}
+	if !strings.HasSuffix(paths[0], "-01a11a20.md") || !strings.HasSuffix(paths[1], "-01a11a20-c46.md") {
+		t.Fatalf("unexpected candidate paths: %v", paths[:2])
+	}
+}
