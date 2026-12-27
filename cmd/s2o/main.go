@@ -9,14 +9,17 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/flyhigao/session2obesidian/internal/app"
 	"github.com/flyhigao/session2obesidian/internal/config"
+	"github.com/flyhigao/session2obesidian/internal/platform"
 	"github.com/flyhigao/session2obesidian/internal/redact"
+	"github.com/flyhigao/session2obesidian/internal/store"
 )
 
-const version = "0.1.0-p0"
+const version = "0.2.0-p1a"
 
 func main() {
 	os.Exit(run(os.Args[1:]))
@@ -47,6 +50,10 @@ func run(args []string) int {
 		code = cmdSync(rest)
 	case "status":
 		code = cmdStatus(rest)
+	case "schedule":
+		code = cmdSchedule(rest)
+	case "activity":
+		code = cmdActivity(rest)
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command %q\n\n", cmd)
 		printHelp()
@@ -56,17 +63,22 @@ func run(args []string) int {
 }
 
 func printHelp() {
-	fmt.Print(`s2o - Session2Obsidian P0
+	fmt.Print(`s2o - Session2Obsidian P1
 
 Usage:
   s2o init --vault <absolute-path> --project <name>=<path> [options]
-  s2o scan [--preview] [--config <path>] [--json]
+  s2o scan [--preview] [--scheduled] [--strict] [--config <path>] [--json]
   s2o history preview --session <id> [--config <path>] [--json]
   s2o history approve --session <id> [--config <path>] [--json]
   s2o override --session <id> --message <id|seq> [--action exclude|include|clear] [--reason text]
                [--config <path>] [--json]
   s2o override --session <id> --concept <concept-id> [--action include|exclude|clear] [--reason text]
                [--config <path>] [--json]
+  s2o activity confirm --session <id> [--reason text] [--config <path>] [--json]
+  s2o activity allow-idle --session <id> --reason text [--config <path>] [--json]
+  s2o schedule status [--config <path>] [--json]
+  s2o schedule enable [--apply] [--interval <minutes>] [--idle <minutes>] [--strict] [--config <path>] [--json]
+  s2o schedule disable [--apply] [--config <path>] [--json]
   s2o sync [--message <text>] [--config <path>] [--json]
   s2o status [--config <path>] [--json]
 
@@ -89,8 +101,11 @@ init options:
   --config <path>            Config path (default: $XDG_CONFIG_HOME/s2o/config.yaml or ~/.config/s2o/config.yaml)
   --json                     JSON output
 
-P0 never initializes/pushes remotes automatically, never runs git
-reset/rebase/force-push, and auto-archives non-empty sessions on scan.
+P0 manual scans auto-archive non-empty main sessions. P1 scheduled scans
+(--scheduled, normally run by the user-level timer) apply closed/idle gating.
+"schedule enable" and "schedule disable" are dry-run unless --apply is given.
+S2O never initializes/pushes remotes automatically and never runs git
+reset/rebase/force-push.
 `)
 }
 
@@ -173,6 +188,14 @@ func emitJSON(v any) {
 func failf(format string, args ...any) int {
 	fmt.Fprintf(os.Stderr, "s2o: "+format+"\n", args...)
 	return 1
+}
+
+func failErr(err error) int {
+	if errors.Is(err, platform.ErrLocked) {
+		fmt.Fprintf(os.Stderr, "s2o: %v (another s2o task is running; retry later)\n", err)
+		return 3
+	}
+	return failf("%v", err)
 }
 
 func nestedFlags(args []string, valueFlags, boolFlags []string) (*argMap, error) {
@@ -312,7 +335,7 @@ func cmdInit(args []string) int {
 }
 
 func cmdScan(args []string) int {
-	am, err := parseArgs(args, []string{"config"}, []string{"preview", "json", "help"})
+	am, err := parseArgs(args, []string{"config"}, []string{"preview", "json", "help", "scheduled", "strict"})
 	if err != nil {
 		return failf("%v", err)
 	}
@@ -325,6 +348,7 @@ func cmdScan(args []string) int {
 		return failf("%v", err)
 	}
 	preview := am.boolean("preview")
+	scheduled := am.boolean("scheduled")
 	var a *app.App
 	if preview {
 		a, err = app.OpenReadOnly(cfgPath)
@@ -335,9 +359,15 @@ func cmdScan(args []string) int {
 		return failf("%v", err)
 	}
 	defer a.Close()
-	res, err := a.Scan(preview)
+	if scheduled && !preview && !a.Cfg.Schedule.Enabled {
+		return failf("schedule is disabled; run `s2o schedule enable --apply` first (or use manual `s2o scan`)")
+	}
+	if am.boolean("strict") {
+		a.Cfg.Activity.Strict = true
+	}
+	res, err := a.ScanWithOptions(preview, app.ScanOptions{Scheduled: scheduled})
 	if err != nil {
-		return failf("%v", err)
+		return failErr(err)
 	}
 	if am.boolean("json") {
 		emitJSON(res)
@@ -347,10 +377,17 @@ func cmdScan(args []string) int {
 	if preview {
 		mode = "scan --preview (read-only, nothing written)"
 	}
+	if scheduled {
+		mode += " [scheduled activity gating]"
+	}
 	fmt.Printf("%s\n", mode)
 	fmt.Printf("  baseline_at=%s main=%d scanned=%d\n", res.BaselineAt, res.Main, res.Scanned)
 	fmt.Printf("  archived=%d updated=%d unchanged=%d pending_history=%d conflicts=%d\n", res.Archived, res.Updated, res.Unchanged, res.PendingHistory, res.Conflicts)
 	fmt.Printf("  duplicates_resolved=%d blacklisted=%d skipped_empty=%d skipped_few_user_messages=%d\n", res.DuplicatesResolved, res.Blacklisted, res.SkippedEmpty, res.SkippedFewUserMsgs)
+	if res.Scheduled {
+		st := res.ActivityCounts
+		fmt.Printf("  activity: observing=%d active=%d idle=%d closed=%d waiting_activity=%d waiting_strict=%d review=%d\n", st[store.ActivityObserving], st[store.ActivityActive], st[store.ActivityIdle], st[store.ActivityClosed], res.WaitingActivity, res.WaitingStrict, res.ActivityReview)
+	}
 	if len(res.SkippedKinds) > 0 {
 		var keys []string
 		for k := range res.SkippedKinds {
@@ -593,7 +630,7 @@ func cmdSync(args []string) int {
 				fmt.Fprintf(os.Stderr, "sync failed (txn=%d status=%s commit=%s)\n", res.TxnID, res.Status, res.Commit)
 			}
 		}
-		return failf("%v", err)
+		return failErr(err)
 	}
 	if am.boolean("json") {
 		emitJSON(res)
@@ -674,6 +711,226 @@ func cmdStatus(args []string) int {
 		}
 	} else {
 		fmt.Printf("  latest git txn: none\n")
+	}
+	if len(res.ActivityCounts) > 0 {
+		fmt.Printf("  activity: observing=%d active=%d idle=%d closed=%d\n", res.ActivityCounts[store.ActivityObserving], res.ActivityCounts[store.ActivityActive], res.ActivityCounts[store.ActivityIdle], res.ActivityCounts[store.ActivityClosed])
+		for _, act := range res.Activities {
+			if act.NeedsReview || act.IdleAllowed || act.ClosedAt != "" {
+				flags := []string{}
+				if act.NeedsReview {
+					flags = append(flags, "review:"+act.ReviewReason)
+				}
+				if act.IdleAllowed {
+					flags = append(flags, "idle_allowed")
+				}
+				if act.ClosedAt != "" {
+					flags = append(flags, "closed_by:"+act.ClosedBy)
+				}
+				fmt.Printf("    - %s/%s state=%s %s\n", act.Agent, act.SourceID, act.State, strings.Join(flags, " "))
+			}
+		}
+	}
+	if res.Schedule != nil {
+		s := res.Schedule
+		fmt.Printf("  schedule: enabled=%v installed=%v interval=%dmin idle=%dmin strict=%v backend=%s\n", s.Enabled, s.Installed, s.IntervalMinutes, s.IdleMinutes, s.Strict, s.Backend)
+		for _, w := range s.Warnings {
+			fmt.Printf("    warning: %s\n", w)
+		}
+	}
+	return 0
+}
+
+func cmdSchedule(args []string) int {
+	if len(args) == 0 {
+		return failf("usage: s2o schedule status|enable|disable [options]")
+	}
+	sub := args[0]
+	if sub == "help" || sub == "--help" || sub == "-h" {
+		printHelp()
+		return 0
+	}
+	if sub != "status" && sub != "enable" && sub != "disable" {
+		return failf("unknown schedule subcommand %q (want status, enable or disable)", sub)
+	}
+	var am *argMap
+	var err error
+	switch sub {
+	case "status":
+		am, err = nestedFlags(args[1:], []string{"config"}, []string{"json", "help"})
+	case "enable":
+		am, err = nestedFlags(args[1:], []string{"config", "interval", "idle"}, []string{"apply", "strict", "json", "help"})
+	case "disable":
+		am, err = nestedFlags(args[1:], []string{"config"}, []string{"apply", "json", "help"})
+	}
+	if err != nil {
+		return failf("%v", err)
+	}
+	if am.boolean("help") {
+		printHelp()
+		return 0
+	}
+	cfgPath, err := app.ConfigPath(am.get("config"))
+	if err != nil {
+		return failf("%v", err)
+	}
+	if sub == "status" {
+		a, err := app.OpenReadOnly(cfgPath)
+		if err != nil {
+			return failf("%v", err)
+		}
+		defer a.Close()
+		st, err := a.ScheduleStatus()
+		if err != nil {
+			return failf("%v", err)
+		}
+		if am.boolean("json") {
+			emitJSON(st)
+			return 0
+		}
+		fmt.Printf("Schedule status\n")
+		fmt.Printf("  enabled=%v installed=%v interval=%dmin idle=%dmin strict=%v\n", st.Enabled, st.Installed, st.IntervalMinutes, st.IdleMinutes, st.Strict)
+		fmt.Printf("  os=%s backend=%s timer=%s\n", st.OS, st.Backend, st.TimerName)
+		for _, f := range st.Files {
+			state := "missing"
+			if f.Exists {
+				state = "present"
+			}
+			fmt.Printf("  file: %s [%s]\n", f.Path, state)
+		}
+		for _, w := range st.Warnings {
+			fmt.Printf("  warning: %s\n", w)
+		}
+		return 0
+	}
+	a, err := app.Open(cfgPath)
+	if err != nil {
+		return failf("%v", err)
+	}
+	defer a.Close()
+	if sub == "enable" {
+		opts := app.ScheduleOptions{Apply: am.boolean("apply"), Strict: am.boolean("strict")}
+		if v := am.get("interval"); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil {
+				return failf("invalid --interval %q: %v", v, err)
+			}
+			opts.IntervalMinutes = n
+		}
+		if v := am.get("idle"); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil {
+				return failf("invalid --idle %q: %v", v, err)
+			}
+			opts.IdleMinutes = n
+		}
+		res, err := a.EnableSchedule(context.Background(), opts)
+		if err != nil {
+			return failErr(err)
+		}
+		return printScheduleResult(res, am.boolean("json"))
+	}
+	res, err := a.DisableSchedule(context.Background(), app.ScheduleOptions{Apply: am.boolean("apply")})
+	if err != nil {
+		return failErr(err)
+	}
+	return printScheduleResult(res, am.boolean("json"))
+}
+
+func printScheduleResult(res *app.ScheduleApplyResult, asJSON bool) int {
+	if asJSON {
+		emitJSON(res)
+		return 0
+	}
+	mode := "dry-run (no changes; pass --apply to install/remove)"
+	if res.Applied {
+		mode = "applied"
+	}
+	fmt.Printf("Schedule %s: %s\n", res.Action, mode)
+	fmt.Printf("  enabled=%v interval=%dmin idle=%dmin strict=%v\n", res.Enabled, res.IntervalMinutes, res.IdleMinutes, res.Strict)
+	fmt.Printf("  config=%s os=%s backend=%s timer=%s\n", res.ConfigPath, res.OS, res.Backend, res.TimerName)
+	for _, f := range res.Files {
+		fmt.Printf("  file: %s\n", f.Path)
+	}
+	for _, cmd := range res.Commands {
+		line := cmd.Name
+		if len(cmd.Args) > 0 {
+			line += " " + strings.Join(cmd.Args, " ")
+		}
+		fmt.Printf("  command: %s\n", line)
+	}
+	for _, w := range res.Warnings {
+		fmt.Printf("  warning: %s\n", w)
+	}
+	return 0
+}
+
+func cmdActivity(args []string) int {
+	if len(args) == 0 {
+		return failf("usage: s2o activity confirm|allow-idle --session <id> [--reason text]")
+	}
+	sub := args[0]
+	if sub == "help" || sub == "--help" || sub == "-h" {
+		printHelp()
+		return 0
+	}
+	if sub != "confirm" && sub != "allow-idle" {
+		return failf("unknown activity subcommand %q (want confirm or allow-idle)", sub)
+	}
+	am, err := nestedFlags(args[1:], []string{"config", "session", "reason", "by"}, []string{"json", "help"})
+	if err != nil {
+		return failf("%v", err)
+	}
+	if am.boolean("help") {
+		printHelp()
+		return 0
+	}
+	key := am.get("session")
+	if key == "" && len(am.pos) > 0 {
+		key = am.pos[0]
+	}
+	if key == "" {
+		return failf("activity %s requires --session <id>", sub)
+	}
+	reason := strings.TrimSpace(am.get("reason"))
+	by := strings.TrimSpace(am.get("by"))
+	if by == "" {
+		by = "user"
+	}
+	if sub == "allow-idle" && reason == "" {
+		return failf("activity allow-idle requires --reason text")
+	}
+	cfgPath, err := app.ConfigPath(am.get("config"))
+	if err != nil {
+		return failf("%v", err)
+	}
+	a, err := app.Open(cfgPath)
+	if err != nil {
+		return failf("%v", err)
+	}
+	defer a.Close()
+	var res *app.ActivityCommandResult
+	if sub == "confirm" {
+		if reason == "" {
+			reason = "user confirmed closed"
+		}
+		res, err = a.ConfirmSessionClosed(key, reason, by)
+	} else {
+		res, err = a.AllowSessionIdle(key, reason, by)
+	}
+	if err != nil {
+		return failErr(err)
+	}
+	if am.boolean("json") {
+		emitJSON(res)
+		return 0
+	}
+	fmt.Printf("Activity updated\n")
+	fmt.Printf("  session=%d %s/%s state=%s\n", res.SessionID, res.Agent, res.SourceID, res.State)
+	if res.ClosedAt != "" {
+		fmt.Printf("  closed_at=%s reason=%s\n", res.ClosedAt, res.Reason)
+	}
+	if res.Allowed {
+		fmt.Printf("  idle_allowed=true reason=%s\n", res.Reason)
 	}
 	return 0
 }

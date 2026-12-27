@@ -28,6 +28,16 @@ type App struct {
 	Vocab    *knowledge.Vocab
 	VocabRaw []byte
 	Loc      *time.Location
+	// Now is optional and used by tests to make activity/schedule decisions
+	// deterministic. Nil means the current UTC time.
+	Now func() time.Time
+}
+
+func (a *App) now() time.Time {
+	if a != nil && a.Now != nil {
+		return a.Now().UTC()
+	}
+	return time.Now().UTC()
 }
 
 type ConflictError struct {

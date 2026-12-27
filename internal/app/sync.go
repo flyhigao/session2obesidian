@@ -29,6 +29,11 @@ func (a *App) Sync(ctx context.Context, message string) (*SyncResult, error) {
 	if a.Store == nil {
 		return nil, errors.New("state database not found; run `s2o init` first")
 	}
+	locks, err := a.acquireTaskLocks()
+	if err != nil {
+		return nil, err
+	}
+	defer locks.Release()
 	conflicts, err := a.ValidateManagedFiles()
 	if err != nil {
 		return nil, err

@@ -4,6 +4,8 @@ v0.2 · 设计草案，基线为 [UC v0.5](UC.md)。[REQ.md](REQ.md) 保留原�
 
 **P0 当前实现（2026-12-27 用户确认）：** 手动 `s2o scan` 自动归档至少有 3 条真实 user 消息且匹配项目的主会话（含历史 Pi/DSH 主会话）；空消息或少于 3 条 user 消息的会话跳过，等达到阈值后下次扫描再归档。同一 `(agent, 完整源 ID)` 出现在多个位置时，保留更新时间最新的会话，其余副本目录写入本机 SQLite 黑名单，后续扫描直接跳过。无标题会话（如 Pi）在首次归档时取前 5 条有效 user 消息，脱敏后调用配置的 OpenAI 兼容 `title_model` 提炼标题；已有标题和已归档会话的标题保持不变，不重复调用模型，模型失败则该会话本次不落库、由后续扫描重试；`scan --preview` 等只读命令不调用外部模型。路径为 `raw-sessions/<设备>/<工作目录 slug>/<标题>-<YYYYMM>-<Agent>-<短 ID>.md`（目录名前缀可配置）。`init` 只登记基线，不写笔记；`history preview/approve` 保留为兼容与手动操作；`sync` 仍需手动执行；清理或改写不得触碰 `.obsidian/**`、用户配置和人工内容。下文关于历史批准、定时调度和自动推送的严格分层属于 P1 完整目标，当前 P0 以本段为准。
 
+**P1 阶段 1 当前实现（2026-12-27）：** 已实现调度配置与用户级定时任务生成（Linux systemd user service/timer、macOS LaunchAgent、Windows 计划任务；默认不安装、不启用）、`s2o schedule status|enable|disable`（默认 dry-run，`--apply` 才写入和调用系统命令，后端失败回滚配置与文件）、任务排他锁（状态库旁 `s2o.lock` 与专用克隆 `.git/s2o.lock`）、`session_activity` 持久化观察状态、`s2o activity confirm` / `allow-idle` 命令及 `s2o scan --scheduled` 活动门控。`scan --preview` 支持只读调度预览但绝不落库；手动 `scan` 仍保持 P0 行为。自动推送、`transfer`/`rebuild`、`owner_epoch`、自动变基、模型增强队列及其他来源仍属于后续 P1 阶段，尚未实现。
+
 **核心约束：一条会话只有一个规范文件。** Resume 改内容而不改路径；笔记本身携带恢复出处所需的元数据。SQLite 加速定位、记录授权与未完成工作，不是唯一的笔记索引。遇到身份、权限或版本不明，宁可暂停这一篇，也不新建副本。
 
 ## 1. 部署和模块
@@ -39,7 +41,9 @@ Pi / DSH（只读；Codex、Agy 待验证）
 | `s2o history preview` / `s2o history approve` | 预览来源、项目、日期与脱敏消息；P0 自动归档，`history approve` 保留为兼容的手动绑定操作。 |
 | `s2o status` / `s2o pending` / `s2o resolve` | 展示原因、脱敏差异和可选动作：绑定、确认结束、补遮蔽复检、锁定、排除、拒绝、重试。决定绑定快照，拒绝后不自动重试。 |
 | P1 `s2o transfer` / `s2o rebuild` | 分别预览并确认写入权交接、数据库恢复；不能证明唯一性时只报告。 |
-| P1 `s2o schedule enable` / `disable` | 经确认安装或停用用户级调度，不要求管理员权限。 |
+| P1 阶段1 `s2o schedule status` | 只读显示启用/安装状态、间隔、空闲阈值、严格模式、平台后端、调度文件及警告。 |
+| P1 阶段1 `s2o schedule enable` / `disable` | 默认仅 dry-run 预览计划；加 `--apply` 才持久化配置并安装/停用用户级调度，不要求管理员权限。`enable` 支持 `--interval`、`--idle`、`--strict`；`disable` 停用并移除调度文件。 |
+| P1 阶段1 `s2o activity confirm` / `allow-idle` | 分别记录可信关闭快照，或在严格模式下明确放行当前稳定空闲快照；均写入本机活动状态并要求任务锁。 |
 
 初始化先解析真实路径，拒绝源、状态、项目代码、Obsidian 工作克隆与专用克隆之间不安全的重叠；允许项目映射指向代码目录但不在该目录写状态。校验失败或取消不覆盖原配置，不改仓库。设置改变只对确认后的版本生效。
 
@@ -49,10 +53,14 @@ Pi / DSH（只读；Codex、Agy 待验证）
 
 P0 手动启动。P1 显式启用调度后，Linux 用 systemd 用户定时器，macOS 用 LaunchAgent，Windows 用用户计划任务。启用后默认每 5 分钟唤起一次短任务；启动、登录、休眠后的首轮补扫一次，不回放错过的每个周期。无调度时支持手动执行。以状态根和专用克隆为粒度使用系统排他锁（Unix 文件锁、Windows `LockFileEx`）；拿不到锁退出并报告，升级先停调度并等待持锁任务退出。
 
+**阶段1实现：** `schedule.enabled` 默认关闭；`s2o scan --scheduled` 仅在启用后运行，`--preview --scheduled` 可只读预览判定。Linux 生成 `~/.config/systemd/user/s2o.service` 与 `s2o.timer`，`ExecStart` 为 `s2o scan --scheduled --config <config>`，`OnActiveSec=20s`、`OnUnitActiveSec=<interval>min`，不设置 `Persistent`，错过周期不逐个回放；macOS 使用 `~/Library/LaunchAgents` 的 plist，Windows 使用用户计划任务。调度默认每 5 分钟（`schedule.interval_minutes`，1–1440），启用/停用默认 dry-run，`--apply` 失败时恢复内存配置与已写文件。状态库旁 `s2o.lock` 与专用克隆 `.git/s2o.lock` 按路径排序非阻塞获取，冲突即退出；`schedule enable/disable --apply`、非预览 `scan`、`sync`、`activity confirm/allow-idle` 均持锁运行。
+
 1. P0 手动 `scan` 自动归档项目匹配且有至少 3 条真实 user 消息的主会话（含历史）。空消息或不足 3 条 user 消息的会话跳过，达到阈值后下次扫描自动归档。无标题会话首次归档时取前 5 条有效 user 消息，脱敏后调用 `title_model` 生成标题（已有标题/既有归档复用，不重复调用；模型失败则本次不落库并留待重试；只读预览不调用）；生成的标题同样经过脱敏并用于首版固定路径。同一 `(agent, 完整源 ID)` 的多个物理副本保留更新时间最新者（优先可信会话时间，缺失或相同再比较文件修改时间），其余副本目录写入本机 SQLite 黑名单，后续扫描不再判断。未分类项目和 Fork/Review/子 Agent 跳过并报告。基线仍由 `init` 登记，但不再阻断历史归档。P1 启用调度后可再叠加来源授权、自动推送等严格分层。
 2. 枚举白名单内普通文件，拒绝越界链接、重解析点和路径替换。按文件身份、大小和修改时间筛选，默认每日再做完整内容校验。读取前后核对身份与版本，尾行不全、并发写入、截断或替换时不推进游标。追加快路径须能证明旧前缀一致；分支、编辑、压缩变化重新解析有效视图。
 3. 项目优先显式绑定，否则取路径分量匹配最深且唯一的根；启动目录与证据冲突时待分类。未分类、未授权、高风险、分支不明都不写库、不外发。
 4. P0 手动 `scan` 自动归档稳定的非空主会话，不按空闲自动放行。P1 有可信关闭且无活动证据方可标为 `closed`。否则以最后一次观察到变化起算，连续 30 分钟稳定且无活动证据标 `idle`，严格模式仍须明确放行。时钟回拨或观测断裂无法判定时重新观察。重新活动立即取消旧快照的待生成资格，已有日志不动。源消失、截短、有效分支丢失消息时先核对差异，不推断删除意图。
+
+**阶段1活动门控实现：** 活动状态存于本机 SQLite `session_activity` 表（`active`/`observing`/`idle`/`closed`），不保存原文。调度扫描首次见到无活动记录的会话只记录 `active`，不归档；可信关闭需 `s2o activity confirm --session <id> [--reason text]` 绑定当前源路径、内容哈希与消息 ID 快照，只有源未变化时才允许调度归档/更新；源随后变化则旧关闭快照失效并重新观察。无关闭事件时，连续 `schedule.idle_minutes`（默认 30）无变化才标为 `idle`，严格模式（`activity.strict=true` 或 `scan --strict`）必须再执行 `s2o activity allow-idle --session <id> --reason text` 才放行。源变化、消息数量减少或旧消息 ID 消失、时钟回拨，或两次观测间隔超过 `2*interval_minutes + activity.startup_grace_seconds` 时重置稳定窗口；消息丢失进入 `needs_review` 并停止自动更新。任何新变化立即取消旧的空闲放行并重新计时，已有笔记不删除。`activity.poll_seconds` 目前仅保留配置校验与默认值，调度节奏由 `schedule.interval_minutes` 决定。手动 `scan` 不受上述门控影响。
 
 ### 2.2 适配器契约与能力边界
 
@@ -116,6 +124,7 @@ Normalize(snapshot) → 脱敏消息{stableID, branch, time, role, text, digest}
 |---|---|
 | `sources`, `scope_members`, `grants` | 来源根引用、范围版本、基线成员、授权类型、快照、撤销代次。未来归档、历史导入、推送、模型分别记录。 |
 | `sessions` | 永久身份主键，`UNIQUE(agent, source_id)`、`UNIQUE(path_key)`；写入实例与代次、项目、固定时区、已核对远端版本。冲突进入待办而非覆盖。 |
+| `session_activity` | 主键 `(agent, source_id)`；来源路径、项目、观察状态、`last_seen/last_change/last_event` 时间、内容哈希、消息数与消息 ID 摘要、`needs_review` 与原因、空闲放行标记与时间、可信关闭快照（时间/原因/操作者/哈希/路径/消息数/消息 ID）及更新时间；不含原文。 |
 | `messages` | `(session, stable_id)` 主键；分支、脱敏摘要、锚点、有效状态；锚点在篇内唯一，撤回后保留占用。 |
 | `relations`, `decisions` | 关系类型、规范概念、证据引用、来源、锁定/排除、作用域、规则版本。无出处的人工项允许空证据。 |
 | `jobs`, `outbox` | 操作类型、会话、快照、授权代次、重试时间；事务号、基准提交与文件版本、目标路径、预期摘要、提交 ID、阶段。相同逻辑发布键唯一。 |
@@ -226,6 +235,7 @@ P0 只手动同步，步骤 2 不使用写入代次，步骤 4–5 若发现分�
 | P0 Linux 只读探测 | `scan --preview` 对账 Pi、DSH 清单、主会话、遗漏及原因。虚构样例覆盖半写、重复、编辑、隐藏、压缩、历史 Resume、DSH 多代和 v4。源不变、零写库、零网络。 | A01、A02、A04、A16、A17、A23–A25 的单机部分 |
 | P0 单篇更新 | 隔离库验证脱敏、固定路径、同篇 Resume、旧锚点、§4.2 的 3 → 5、人工纠正与词表摘要。索引丢失停写。 | A03、A05、A07、A11、A21、A26 的基础部分 |
 | P0 手动 Git 与 Obsidian | 单写入者定向提交，离线重试、确认远端、断点恢复、冲突停止。手动验证标签、双链和消息跳转。 | A06、A09、A18 的基础部分 |
+| P1 阶段1 调度与活动门控（已实现，2026-12-27） | 隔离测试验证 Linux/macOS/Windows 调度计划与启停失败回滚、任务锁互斥、closed/idle/严格模式/时钟回拨/消息丢失判定及 preview 只读；Linux 真机只做 status 与 dry-run，未安装或启用真实 timer。 | A02、A22 的调度互斥基础部分 |
 | P1 多机与恢复 | 补测交接、两机竞争、自动调度、完整重建、规则升级及上述未覆盖分项。 | A02、A03、A09、A14、A15、A19、A21 |
 | P1 跨平台发布 | Linux 通过后，在 macOS 和 Windows 记录系统、文件系统、Git、Obsidian 和 Dataview 版本，复测登录、唤醒、互斥、大小写、组合字符、长路径、换行和移动端拉取。 | A10、A22 |
 | P1 增强 | 模拟模型验证本地基线、迟到响应、撤权、非法目标、无关证据和失败回退；并发预算固定为 2，重启不重置，Git 重试增加请求数为 0。单独验证获准回填和新旧词表交替。 | A08、A12、A13、A20；复测 A07、A19 |

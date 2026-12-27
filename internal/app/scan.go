@@ -37,6 +37,17 @@ type ScanResult struct {
 	SkippedKinds        map[string]int `json:"skipped_kinds,omitempty"`
 	ProjectNotesChanged []string       `json:"project_notes_changed,omitempty"`
 	Issues              []ScanIssue    `json:"issues,omitempty"`
+	Scheduled           bool           `json:"scheduled,omitempty"`
+	ActivityCounts      map[string]int `json:"activity_counts,omitempty"`
+	WaitingActivity     int            `json:"waiting_activity,omitempty"`
+	WaitingStrict       int            `json:"waiting_strict,omitempty"`
+	ActivityReview      int            `json:"activity_review,omitempty"`
+}
+
+// ScanOptions controls optional scan modes. P0 callers use the zero value
+// (manual, immediate archiving). Scheduled mode applies closed/idle gating.
+type ScanOptions struct {
+	Scheduled bool
 }
 
 func (r *ScanResult) addIssue(agent, sourceID, path, msg string) {
@@ -206,10 +217,24 @@ func (a *App) sessionProject(ref model.SessionRef, existing *store.Session) (str
 	return "", false
 }
 
-// Scan processes main sessions. With Preview=true it performs no database,
-// vault or network writes. Otherwise new trusted sessions are archived,
-// changed managed sessions are updated, and history sessions stay pending.
+// Scan processes main sessions in the P0 manual mode. With Preview=true it
+// performs no database, vault or network writes.
 func (a *App) Scan(preview bool) (*ScanResult, error) {
+	return a.ScanWithOptions(preview, ScanOptions{})
+}
+
+// ScanWithOptions processes main sessions. With Preview=true it performs no
+// database, vault or network writes. In manual mode trusted sessions are
+// archived immediately; in Scheduled mode closed/idle activity gating applies.
+func (a *App) ScanWithOptions(preview bool, opts ScanOptions) (*ScanResult, error) {
+	if !preview {
+		locks, err := a.acquireTaskLocks()
+		if err != nil {
+			return nil, err
+		}
+		defer locks.Release()
+	}
+	scheduled := opts.Scheduled
 	excluded := map[string]bool{}
 	if a.Store != nil {
 		var err error
@@ -224,10 +249,12 @@ func (a *App) Scan(preview bool) (*ScanResult, error) {
 		ExcludedPaths: excluded,
 	})
 	res := &ScanResult{
-		Preview:      preview,
-		Scanned:      len(inv.All()),
-		Blacklisted:  inv.SkippedBlacklisted,
-		SkippedKinds: map[string]int{},
+		Preview:        preview,
+		Scanned:        len(inv.All()),
+		Blacklisted:    inv.SkippedBlacklisted,
+		SkippedKinds:   map[string]int{},
+		Scheduled:      scheduled,
+		ActivityCounts: map[string]int{},
 	}
 	res.mergeInventoryIssues(inv.Issues)
 	for _, ref := range inv.All() {
@@ -298,8 +325,11 @@ func (a *App) Scan(preview bool) (*ScanResult, error) {
 	}
 
 	for _, ref := range uniqueMain {
+		// Scheduled scans defer any title model call until activity gating says
+		// this snapshot is actually eligible, so active sessions cost no model
+		// calls and cannot consume a pending snapshot's generation quota.
 		ps, err := a.PrepareWithOptions(ref, PrepareOptions{
-			AllowTitleModel: !preview,
+			AllowTitleModel: !preview && !scheduled,
 			MinUserMessages: MinimumUserMessages,
 		})
 		if err != nil {
@@ -342,6 +372,50 @@ func (a *App) Scan(preview bool) (*ScanResult, error) {
 		if !hasProject {
 			res.addIssue(ref.Agent, ref.SourceID, ref.SourcePath, "unclassified project: no configured project path matches session cwd; skipped")
 			continue
+		}
+		if scheduled {
+			var prevActivity *store.SessionActivity
+			if a.Store != nil {
+				prevActivity, err = a.Store.GetSessionActivity(ref.Agent, ref.SourceID)
+				if err != nil && !errors.Is(err, store.ErrNotFound) {
+					return nil, err
+				}
+				if errors.Is(err, store.ErrNotFound) {
+					prevActivity = nil
+				}
+			}
+			activity, decision := a.evaluateActivity(prevActivity, ref, ps, projectName, a.now())
+			if !preview && a.Store != nil {
+				if err := a.Store.UpsertSessionActivity(activity); err != nil {
+					return nil, fmt.Errorf("update session activity %s/%s: %w", ref.Agent, ref.SourceID, err)
+				}
+			}
+			res.ActivityCounts[activity.State]++
+			if !decision.Ready {
+				if decision.NeedsReview {
+					res.ActivityReview++
+					res.addIssue(ref.Agent, ref.SourceID, ref.SourcePath, "activity review required: "+decision.Reason)
+				} else if decision.StrictBlocked {
+					res.WaitingStrict++
+				} else {
+					res.WaitingActivity++
+				}
+				if existing != nil && existing.Status == store.StatusArchived && existing.Project == projectName && ps.SourceHash == existing.SourceHash {
+					res.Unchanged++
+				}
+				continue
+			}
+			if !preview && a.Cfg.TitleModel.Enabled() {
+				withTitle, terr := a.PrepareWithOptions(ref, PrepareOptions{
+					AllowTitleModel: true,
+					MinUserMessages: MinimumUserMessages,
+				})
+				if terr != nil {
+					res.addIssue(ref.Agent, ref.SourceID, ref.SourcePath, "prepare title failed: "+terr.Error())
+					continue
+				}
+				ps = withTitle
+			}
 		}
 		oldRawPath := ""
 		if existing != nil {

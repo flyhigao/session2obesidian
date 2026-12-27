@@ -4,6 +4,8 @@
 
 **P0 当前实现（2026-12-27 用户确认）：** 手动 `s2o scan` 自动归档至少有 3 条真实 user 消息且匹配项目的主会话（含历史 Pi/DSH 主会话）；空消息或少于 3 条 user 消息的会话跳过，等达到阈值后下次扫描再归档。同一 `(agent, 完整源 ID)` 多副本保留更新时间最新者，其余副本目录加入本机 SQLite 黑名单并在后续扫描直接跳过。无标题会话（如 Pi）首次归档时取前 5 条有效 user 消息，脱敏后调用配置的 OpenAI 兼容 `title_model` 生成标题；已有标题和既有归档标题保持不变，`scan --preview` 等只读操作不调用模型，模型失败则该会话本次不落库、下次扫描重试。路径为 `raw-sessions/<设备>/<工作目录 slug>/<标题>-<YYYYMM>-<Agent>-<短 ID>.md`。`init` 只登记基线不写笔记；`history preview/approve` 保留为兼容与手动操作；`sync` 仍需手动触发；任何清理不得删除 `.obsidian/**` 或用户配置。下文关于历史批准及 P1 自动推送的分层为后续完整目标，当前 P0 以本段为准。
 
+**P1 阶段 1 当前实现（2026-12-27）：** 已实现 `schedule.enabled` 默认关闭的用户级调度生成、`s2o schedule status|enable|disable`（默认 dry-run，`--apply` 才安装/停用）、状态库与专用克隆的系统排他锁、`session_activity` 持久化、`s2o activity confirm` / `allow-idle` 和 `s2o scan --scheduled` 活动门控。`init` 登记的历史会话仍是 `pending_history`，调度扫描不会在设计为 `active`/`idle`/`closed` 就绪前归档；手动 `scan` 行为不变。自动推送、多机交接/重建、自动变基、模型队列和其他来源属于后续阶段。
+
 **目标：每个 AI Session 终身对应一篇可持续更新的 Obsidian 日志。** 在五台开发机本地采集、清洗、脱敏和归档；同一项目可跨设备、跨 Agent 查阅，同一知识点可跨项目追溯到原始讨论。
 
 本版取代 `REQ.md` 中的 Pi 插件限定、示例文件名及 Git 操作顺序。原“轻量拆分”仅指不同会话不合并：同一会话不按日期或大小分卷。当前交付为用例和验收约定，不表示软件、远程仓库或模型服务已部署。
@@ -110,11 +112,13 @@ P1 再做定时任务、自动推送、多机交接、其他平台和 Agent、�
 - P0 支持手动扫描和只读预览。P1 启用调度后启动补扫，默认间隔 5 分钟。先用大小、修改时间等筛选，再校验内容和消息变化；定期校验避免漏掉同大小修改。防止多个扫描任务重入。
 - 可选系统用户级调度，显式启用后登录及唤醒后的首轮补扫，错过多轮只补一次；单实例互斥，升级前停调度并等待在途任务结束。
 - 正在写入、尾行不完整、读取前后内容变化时暂缓，下一轮重试。扫描本身不等于授权上传，不在每条消息后提交。
+- **阶段1已实现：** `scan --scheduled` 仅在 `schedule.enabled=true` 时执行；`scan --scheduled --preview` 只读展示判定统计。`schedule enable/disable` 默认 dry-run，`--apply` 才写入 systemd user unit（Linux）、LaunchAgent plist（macOS）或用户计划任务（Windows）并调用系统命令；后端失败会清理已写文件并恢复配置。`schedule interval_minutes` 默认 5、范围 1–1440；`schedule idle_minutes` 默认 30。任务执行、`schedule --apply`、`sync` 与活动命令均通过状态库旁 `s2o.lock` 和专用克隆 `.git/s2o.lock` 非阻塞互斥，拿不到锁即退出并报告；重复调度不重入。Linux systemd unit 使用 `OnActiveSec=20s` 和 `OnUnitActiveSec=<interval>min`，不设置 `Persistent`，不回放每个错过周期。
 
 ### UC-05 活动与结束判断（P1，P0 仅人工确认稳定快照）
 
 - 优先用可信结束事件；仍有活跃证据时只记录状态。无法确定结束且连续 30 分钟无变化时，默认可暂时归档，标识为 `idle` 而非宣称已关闭。严格模式下须确认关闭或由用户明确放行。
 - 强制终止不依赖退出 hook，由下次扫描恢复。会话活动状态、是否已生成、Git 同步状态和知识增强状态分别记录；已同步不等于永远结束。
+- **阶段1已实现：** 活动状态保存在本机 SQLite `session_activity` 表（`active`/`observing`/`idle`/`closed`）。首次调度观察到新会话只记录 `active`，不落笔记；`s2o activity confirm --session <id> [--reason text]` 绑定当前源路径、内容哈希与消息 ID 快照，作为可信关闭证据，之后源变化会使该快照失效并重新观察。无关闭证据时连续 `schedule.idle_minutes`（默认 30）无变化才标 `idle`；`activity.strict=true` 或 `scan --strict` 下必须再执行 `s2o activity allow-idle --session <id> --reason text` 明确放行。消息数量减少或旧消息 ID 消失进入 `needs_review`；时钟回拨及观测间隔超过 `2*interval_minutes + activity.startup_grace_seconds` 会重置稳定窗口；任何新变化立即取消旧的空闲放行，已有日志不删除。手动 `scan` 不应用这些门控。
 
 ### UC-06 历史预览和自动归档（P0）
 
@@ -194,6 +198,7 @@ P1 再做定时任务、自动推送、多机交接、其他平台和 Agent、�
 - 可查看各来源扫描时间、已归档数、未分类数、待脱敏检查数、待推送数、待增强数及失败原因。支持单会话预览、补扫和重试。
 - 待办支持查看脱敏差异、确认本次结束、选择历史范围、补充遮蔽规则后复检、拒绝或稍后重试。决定绑定具体快照并持久化；版本变化重审，拒绝后不得自动重试。放行不跳过安全检查，也不授予其他权限。
 - 不显示密钥、完整会话内容、原始模型请求或响应。区分“已归档、增强待重试”和“未成功推送”。
+- **阶段1已实现：** `s2o status` 在 JSON 中返回 `activity_counts`、`activities` 与 `schedule` 状态；`schedule status` 只读显示启用/安装状态、平台后端、调度文件是否存在及不一致警告（如已启用但未安装、已安装但未启用）。
 
 ### UC-19 源文件及已有笔记保护（P0）
 

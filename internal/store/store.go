@@ -257,8 +257,34 @@ func (s *Store) migrate() error {
 			reason TEXT NOT NULL DEFAULT '',
 			created_at TEXT NOT NULL
 		);`,
+		`CREATE TABLE IF NOT EXISTS session_activity (
+			agent TEXT NOT NULL,
+			source_id TEXT NOT NULL,
+			source_path TEXT NOT NULL DEFAULT '',
+			project TEXT NOT NULL DEFAULT '',
+			state TEXT NOT NULL DEFAULT 'observing',
+			last_seen_at TEXT NOT NULL DEFAULT '',
+			last_change_at TEXT NOT NULL DEFAULT '',
+			last_event_at TEXT NOT NULL DEFAULT '',
+			last_source_hash TEXT NOT NULL DEFAULT '',
+			last_message_count INTEGER NOT NULL DEFAULT 0,
+			last_message_ids TEXT NOT NULL DEFAULT '[]',
+			needs_review INTEGER NOT NULL DEFAULT 0,
+			review_reason TEXT NOT NULL DEFAULT '',
+			idle_allowed INTEGER NOT NULL DEFAULT 0,
+			idle_allowed_at TEXT NOT NULL DEFAULT '',
+			closed_at TEXT NOT NULL DEFAULT '',
+			closed_reason TEXT NOT NULL DEFAULT '',
+			closed_by TEXT NOT NULL DEFAULT '',
+			closed_source_hash TEXT NOT NULL DEFAULT '',
+			closed_source_path TEXT NOT NULL DEFAULT '',
+			closed_message_count INTEGER NOT NULL DEFAULT 0,
+			closed_message_ids TEXT NOT NULL DEFAULT '[]',
+			updated_at TEXT NOT NULL,
+			PRIMARY KEY(agent, source_id)
+		);`,
 		`CREATE TABLE IF NOT EXISTS schema_info (key TEXT PRIMARY KEY, value TEXT NOT NULL);`,
-		`INSERT OR IGNORE INTO schema_info(key, value) VALUES ('version', '1');`,
+		`INSERT INTO schema_info(key, value) VALUES ('version', '2') ON CONFLICT(key) DO UPDATE SET value=excluded.value;`,
 	}
 	for _, q := range stmts {
 		if _, err := s.db.Exec(q); err != nil {

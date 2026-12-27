@@ -124,6 +124,22 @@ type GitConfig struct {
 	UserEmail string `yaml:"user_email,omitempty" json:"user_email,omitempty"`
 }
 
+// ScheduleConfig controls the periodic scheduled scan service. P0 manual
+// scans remain available regardless of the schedule state.
+type ScheduleConfig struct {
+	Enabled         bool `yaml:"enabled" json:"enabled"`
+	IntervalMinutes int  `yaml:"interval_minutes,omitempty" json:"interval_minutes,omitempty"`
+	IdleMinutes     int  `yaml:"idle_minutes,omitempty" json:"idle_minutes,omitempty"`
+}
+
+// ActivityConfig controls conservative activity gating used by scheduled
+// scans. Manual scans do not use these thresholds.
+type ActivityConfig struct {
+	StartupGraceSeconds int  `yaml:"startup_grace_seconds,omitempty" json:"startup_grace_seconds,omitempty"`
+	PollSeconds         int  `yaml:"poll_seconds,omitempty" json:"poll_seconds,omitempty"`
+	Strict              bool `yaml:"strict,omitempty" json:"strict,omitempty"`
+}
+
 type Config struct {
 	Schema         int              `yaml:"schema" json:"schema"`
 	DeviceID       string           `yaml:"device_id" json:"device_id"`
@@ -137,6 +153,8 @@ type Config struct {
 	Projects       []Project        `yaml:"projects" json:"projects"`
 	Git            GitConfig        `yaml:"git" json:"git"`
 	TitleModel     TitleModelConfig `yaml:"title_model,omitempty" json:"title_model,omitempty"`
+	Schedule       ScheduleConfig   `yaml:"schedule,omitempty" json:"schedule,omitempty"`
+	Activity       ActivityConfig   `yaml:"activity,omitempty" json:"activity,omitempty"`
 	ConfigDir      string           `yaml:"-" json:"-"`
 	Path           string           `yaml:"-" json:"-"`
 }
@@ -354,6 +372,36 @@ func (c *Config) Validate() error {
 	}
 	if c.Git.UserName != "" && c.Git.UserEmail == "" || c.Git.UserName == "" && c.Git.UserEmail != "" {
 		return errors.New("config: git.user_name and git.user_email must be set together")
+	}
+	if c.Schedule.IntervalMinutes < 0 {
+		return errors.New("config: schedule.interval_minutes must be >= 0")
+	}
+	if c.Schedule.IntervalMinutes == 0 {
+		c.Schedule.IntervalMinutes = 5
+	}
+	if c.Schedule.IntervalMinutes > 24*60 {
+		return errors.New("config: schedule.interval_minutes must be <= 1440")
+	}
+	if c.Schedule.IdleMinutes < 0 {
+		return errors.New("config: schedule.idle_minutes must be >= 0")
+	}
+	if c.Schedule.IdleMinutes == 0 {
+		c.Schedule.IdleMinutes = 30
+	}
+	if c.Schedule.IdleMinutes > 30*24*60 {
+		return errors.New("config: schedule.idle_minutes must be <= 43200")
+	}
+	if c.Activity.StartupGraceSeconds < 0 {
+		return errors.New("config: activity.startup_grace_seconds must be >= 0")
+	}
+	if c.Activity.StartupGraceSeconds == 0 {
+		c.Activity.StartupGraceSeconds = 120
+	}
+	if c.Activity.PollSeconds < 0 {
+		return errors.New("config: activity.poll_seconds must be >= 0")
+	}
+	if c.Activity.PollSeconds == 0 {
+		c.Activity.PollSeconds = 60
 	}
 	return nil
 }
