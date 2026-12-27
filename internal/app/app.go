@@ -171,9 +171,24 @@ func preparedStart(ps *PreparedSession) time.Time {
 	return time.Unix(0, 0).UTC()
 }
 
+// PrepareOptions controls optional work while preparing a session.
+type PrepareOptions struct {
+	// AllowTitleModel permits an external title-model call for untitled
+	// sessions. Previews keep this false so read-only commands never call out.
+	AllowTitleModel bool
+	// MinUserMessages, when positive, skips title-model calls for sessions
+	// below the archive threshold (they would be skipped by the caller anyway).
+	MinUserMessages int
+}
+
 // Prepare reads a source session, redacts every message in memory and computes
 // a snapshot hash binding preview to approval. Raw text is never persisted.
 func (a *App) Prepare(ref model.SessionRef) (*PreparedSession, error) {
+	return a.PrepareWithOptions(ref, PrepareOptions{AllowTitleModel: true})
+}
+
+// PrepareWithOptions is Prepare with explicit control over external calls.
+func (a *App) PrepareWithOptions(ref model.SessionRef, opts PrepareOptions) (*PreparedSession, error) {
 	var raw model.RawSession
 	var err error
 	switch ref.Agent {
@@ -224,22 +239,61 @@ func (a *App) Prepare(ref model.SessionRef) (*PreparedSession, error) {
 			ref.DSHCompressed = true
 		}
 	}
-	titleRes := redact.Text(ref.Title)
+	var existing *store.Session
+	if a.Store != nil {
+		existing, err = a.Store.GetSessionBySource(ref.Agent, ref.SourceID)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return nil, err
+		}
+		if errors.Is(err, store.ErrNotFound) {
+			existing = nil
+		}
+	}
 	counts := map[string]int{}
-	redact.MergeCounts(counts, titleRes.Counts)
-	ref.Title = strings.TrimSpace(titleRes.Text)
+	title := strings.TrimSpace(ref.Title)
+	if title != "" {
+		titleRes := redact.Text(title)
+		redact.MergeCounts(counts, titleRes.Counts)
+		title = strings.TrimSpace(titleRes.Text)
+	}
+	// Reuse the title already assigned to an archived session so re-scans and
+	// offline previews stay deterministic and never pay for another model call.
+	if title == "" && existing != nil {
+		if existingTitle := strings.TrimSpace(existing.Title); existingTitle != "" {
+			titleRes := redact.Text(existingTitle)
+			redact.MergeCounts(counts, titleRes.Counts)
+			title = strings.TrimSpace(titleRes.Text)
+		}
+	}
+	if title == "" {
+		userMessages := firstUserMessagesForTitle(raw.Messages, titleUserMessageLimit)
+		canCallModel := opts.AllowTitleModel && a.Cfg.TitleModel.Enabled() && len(userMessages) > 0 &&
+			(opts.MinUserMessages <= 0 || countModelUserMessages(raw.Messages) >= opts.MinUserMessages)
+		if canCallModel {
+			generated, terr := a.generateSessionTitle(userMessages)
+			if terr != nil {
+				return nil, terr
+			}
+			titleRes := redact.Text(generated)
+			redact.MergeCounts(counts, titleRes.Counts)
+			title = strings.TrimSpace(titleRes.Text)
+			if title == "" {
+				return nil, errors.New("title model returned an empty title")
+			}
+		}
+	}
+	if title == "" {
+		title = fallbackTitleFromMessages(raw.Messages)
+	}
+	ref.Title = title
 
 	ps := &PreparedSession{Ref: ref, RedactionCounts: counts, Title: ref.Title}
 	// Reserved anchors preserve block IDs across edits and never reuse the
 	// anchor of a message that disappeared from the live source.
 	reserved := map[string]string{}
 	used := map[string]bool{}
-	if a.Store != nil {
-		existing, err := a.Store.GetSessionBySource(ref.Agent, ref.SourceID)
-		if err != nil && !errors.Is(err, store.ErrNotFound) {
-			return nil, err
-		}
-		if err == nil && existing != nil {
+	if existing != nil {
+		{
 			anchors, err := a.Store.ListMessageAnchors(existing.ID)
 			if err != nil {
 				return nil, err

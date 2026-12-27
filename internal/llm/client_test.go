@@ -1,0 +1,111 @@
+package llm
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestSummarizeSessionTitleRequestAndSanitize(t *testing.T) {
+	var mu sync.Mutex
+	var gotPath, gotAuth string
+	var gotReq chatRequest
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var req chatRequest
+		_ = json.Unmarshal(body, &req)
+		mu.Lock()
+		gotPath = r.URL.Path
+		gotAuth = r.Header.Get("Authorization")
+		gotReq = req
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"标题：修复 Go 标题生成。\n补充解释"}}]}`)
+	}))
+	defer srv.Close()
+
+	client := NewClient(srv.URL+"/v1", "gpt-test", "secret-key", 5*time.Second, false)
+	title, err := client.SummarizeSessionTitle(context.Background(), []string{
+		"第一条消息 token=sk-aaaaaaaaaaaaaaaaaaaa",
+		"第二条消息",
+	})
+	if err != nil {
+		t.Fatalf("SummarizeSessionTitle: %v", err)
+	}
+	if title != "修复 Go 标题生成" {
+		t.Fatalf("title=%q", title)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if gotPath != "/v1/chat/completions" {
+		t.Fatalf("path=%q", gotPath)
+	}
+	if gotAuth != "Bearer secret-key" {
+		t.Fatalf("auth=%q", gotAuth)
+	}
+	if gotReq.Model != "gpt-test" || len(gotReq.Messages) != 2 {
+		t.Fatalf("request=%+v", gotReq)
+	}
+	if gotReq.Messages[0].Role != "system" || gotReq.Messages[1].Role != "user" {
+		t.Fatalf("roles=%+v", gotReq.Messages)
+	}
+	content := gotReq.Messages[1].Content
+	if strings.Contains(content, "sk-aaaaaaaaaaaaaaaaaaaa") || !strings.Contains(content, "[REDACTED:API_KEY]") {
+		t.Fatalf("secret not redacted before request: %q", content)
+	}
+}
+
+func TestSummarizeSessionTitleErrors(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = io.WriteString(w, `{"error":{"message":"bad token=sk-bbbbbbbbbbbbbbbbbbbb"}}`)
+	}))
+	defer srv.Close()
+	client := NewClient(srv.URL, "gpt-test", "key", 5*time.Second, false)
+	if _, err := client.SummarizeSessionTitle(context.Background(), []string{"hello"}); err == nil {
+		t.Fatal("expected error")
+	} else if strings.Contains(err.Error(), "sk-bbbbbbbbbbbbbbbbbbbb") {
+		t.Fatalf("error leaked secret: %v", err)
+	}
+	if _, err := client.SummarizeSessionTitle(context.Background(), nil); err == nil {
+		t.Fatal("expected error for no messages")
+	}
+}
+
+func TestClientTLSInsecureSkipVerify(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"测试标题"}}]}`)
+	}))
+	defer srv.Close()
+
+	secure := NewClient(srv.URL, "gpt-test", "key", 5*time.Second, false)
+	if _, err := secure.SummarizeSessionTitle(context.Background(), []string{"hi"}); err == nil {
+		t.Fatal("expected TLS verification failure")
+	}
+	insecure := NewClient(srv.URL, "gpt-test", "key", 5*time.Second, true)
+	title, err := insecure.SummarizeSessionTitle(context.Background(), []string{"hi"})
+	if err != nil || title != "测试标题" {
+		t.Fatalf("title=%q err=%v", title, err)
+	}
+}
+
+func TestSanitizeTitle(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"  # 修复标题。  ", "修复标题"},
+		{"```markdown\n标题：部署指南\n```", "部署指南"},
+		{"1. Go 并发排查！", "Go 并发排查"},
+		{`"带引号标题"`, "带引号标题"},
+		{"-\t多行\t标题\n第二行", "多行 标题"},
+	}
+	for _, tc := range cases {
+		if got := SanitizeTitle(tc.in); got != tc.want {
+			t.Fatalf("SanitizeTitle(%q)=%q want %q", tc.in, got, tc.want)
+		}
+	}
+}

@@ -138,3 +138,53 @@ func TestValidateDshHomes(t *testing.T) {
 		t.Fatalf("Validate error=%v, want dsh_homes path error", err)
 	}
 }
+
+func TestValidateTitleModel(t *testing.T) {
+	if err := (&TitleModelConfig{}).Validate(); err != nil {
+		t.Fatalf("empty TitleModel should be disabled: %v", err)
+	}
+	tm := TitleModelConfig{BaseURL: "https://example.test/v1", Model: "gpt-test", APIKey: "key"}
+	if err := tm.Validate(); err != nil {
+		t.Fatalf("valid TitleModel: %v", err)
+	}
+	if tm.TimeoutSeconds != 30 {
+		t.Fatalf("default timeout=%d want 30", tm.TimeoutSeconds)
+	}
+	cases := []struct {
+		name string
+		tm   TitleModelConfig
+		want string
+	}{
+		{"missing base", TitleModelConfig{Model: "m", APIKey: "k"}, "base_url"},
+		{"bad scheme", TitleModelConfig{BaseURL: "ftp://example.test/v1", Model: "m", APIKey: "k"}, "base_url"},
+		{"missing model", TitleModelConfig{BaseURL: "https://example.test/v1", APIKey: "k"}, "model"},
+		{"missing key", TitleModelConfig{BaseURL: "https://example.test/v1", Model: "m"}, "api_key"},
+		{"negative timeout", TitleModelConfig{BaseURL: "https://example.test/v1", Model: "m", APIKey: "k", TimeoutSeconds: -1}, "timeout"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tm := tc.tm
+			if err := tm.Validate(); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Validate error=%v want substring %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestTitleModelResolveAPIKey(t *testing.T) {
+	t.Setenv("S2O_TEST_TITLE_KEY", "from-env")
+	tm := TitleModelConfig{APIKey: "direct", APIKeyEnv: "S2O_TEST_TITLE_KEY"}
+	key, err := tm.ResolveAPIKey()
+	if err != nil || key != "direct" {
+		t.Fatalf("direct key=%q err=%v", key, err)
+	}
+	tm.APIKey = ""
+	key, err = tm.ResolveAPIKey()
+	if err != nil || key != "from-env" {
+		t.Fatalf("env key=%q err=%v", key, err)
+	}
+	t.Setenv("S2O_TEST_TITLE_KEY", "")
+	if _, err := tm.ResolveAPIKey(); err == nil {
+		t.Fatal("empty env key should fail")
+	}
+}

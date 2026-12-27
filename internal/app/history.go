@@ -77,7 +77,7 @@ func (a *App) HistoryPreview(key string) (*HistoryPreview, error) {
 		return nil, err
 	}
 	ref := sessionRefFromStore(sess)
-	ps, err := a.Prepare(ref)
+	ps, err := a.PrepareWithOptions(ref, PrepareOptions{AllowTitleModel: false})
 	if err != nil {
 		return nil, err
 	}

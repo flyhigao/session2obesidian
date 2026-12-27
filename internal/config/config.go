@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -51,6 +52,71 @@ type Project struct {
 	ProjectNote string `yaml:"project_note,omitempty" json:"project_note,omitempty"`
 }
 
+// TitleModelConfig configures the optional OpenAI-compatible model used to
+// summarize session titles from untitled sessions. An empty config disables
+// model calls and keeps the deterministic local fallback.
+type TitleModelConfig struct {
+	BaseURL            string `yaml:"base_url,omitempty" json:"base_url,omitempty"`
+	Model              string `yaml:"model,omitempty" json:"model,omitempty"`
+	APIKey             string `yaml:"api_key,omitempty" json:"-"`
+	APIKeyEnv          string `yaml:"api_key_env,omitempty" json:"api_key_env,omitempty"`
+	TimeoutSeconds     int    `yaml:"timeout_seconds,omitempty" json:"timeout_seconds,omitempty"`
+	InsecureSkipVerify bool   `yaml:"tls_insecure_skip_verify,omitempty" json:"tls_insecure_skip_verify,omitempty"`
+}
+
+// Enabled reports whether any title model setting is present.
+func (t *TitleModelConfig) Enabled() bool {
+	return strings.TrimSpace(t.BaseURL) != "" || strings.TrimSpace(t.Model) != "" ||
+		strings.TrimSpace(t.APIKey) != "" || strings.TrimSpace(t.APIKeyEnv) != ""
+}
+
+// ResolveAPIKey returns the configured API key, or reads it from the named
+// environment variable when api_key is absent.
+func (t *TitleModelConfig) ResolveAPIKey() (string, error) {
+	if key := strings.TrimSpace(t.APIKey); key != "" {
+		return key, nil
+	}
+	name := strings.TrimSpace(t.APIKeyEnv)
+	if name == "" {
+		return "", errors.New("config: title_model.api_key or title_model.api_key_env is required")
+	}
+	key := strings.TrimSpace(os.Getenv(name))
+	if key == "" {
+		return "", fmt.Errorf("config: environment variable %s is empty", name)
+	}
+	return key, nil
+}
+
+func (t *TitleModelConfig) Validate() error {
+	if !t.Enabled() {
+		return nil
+	}
+	t.BaseURL = strings.TrimSpace(t.BaseURL)
+	t.Model = strings.TrimSpace(t.Model)
+	t.APIKey = strings.TrimSpace(t.APIKey)
+	t.APIKeyEnv = strings.TrimSpace(t.APIKeyEnv)
+	if t.BaseURL == "" {
+		return errors.New("config: title_model.base_url is required when title_model is configured")
+	}
+	u, err := url.Parse(t.BaseURL)
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return fmt.Errorf("config: title_model.base_url %q must be an http or https URL", t.BaseURL)
+	}
+	if t.Model == "" {
+		return errors.New("config: title_model.model is required when title_model is configured")
+	}
+	if t.APIKey == "" && t.APIKeyEnv == "" {
+		return errors.New("config: title_model.api_key or title_model.api_key_env is required")
+	}
+	if t.TimeoutSeconds < 0 {
+		return errors.New("config: title_model.timeout_seconds must be >= 0")
+	}
+	if t.TimeoutSeconds == 0 {
+		t.TimeoutSeconds = 30
+	}
+	return nil
+}
+
 type GitConfig struct {
 	Remote    string `yaml:"remote,omitempty" json:"remote,omitempty"`
 	Branch    string `yaml:"branch,omitempty" json:"branch,omitempty"`
@@ -59,19 +125,20 @@ type GitConfig struct {
 }
 
 type Config struct {
-	Schema         int          `yaml:"schema" json:"schema"`
-	DeviceID       string       `yaml:"device_id" json:"device_id"`
-	DeviceName     string       `yaml:"device_name" json:"device_name"`
-	Timezone       string       `yaml:"timezone" json:"timezone"`
-	VaultRepo      string       `yaml:"vault_repo" json:"vault_repo"`
-	RawSessionsDir string       `yaml:"raw_sessions_dir" json:"raw_sessions_dir"`
-	AttachmentsDir string       `yaml:"attachments_dir,omitempty" json:"attachments_dir,omitempty"`
-	VocabPath      string       `yaml:"vocab_path" json:"vocab_path"`
-	Sources        SourceConfig `yaml:"sources" json:"sources"`
-	Projects       []Project    `yaml:"projects" json:"projects"`
-	Git            GitConfig    `yaml:"git" json:"git"`
-	ConfigDir      string       `yaml:"-" json:"-"`
-	Path           string       `yaml:"-" json:"-"`
+	Schema         int              `yaml:"schema" json:"schema"`
+	DeviceID       string           `yaml:"device_id" json:"device_id"`
+	DeviceName     string           `yaml:"device_name" json:"device_name"`
+	Timezone       string           `yaml:"timezone" json:"timezone"`
+	VaultRepo      string           `yaml:"vault_repo" json:"vault_repo"`
+	RawSessionsDir string           `yaml:"raw_sessions_dir" json:"raw_sessions_dir"`
+	AttachmentsDir string           `yaml:"attachments_dir,omitempty" json:"attachments_dir,omitempty"`
+	VocabPath      string           `yaml:"vocab_path" json:"vocab_path"`
+	Sources        SourceConfig     `yaml:"sources" json:"sources"`
+	Projects       []Project        `yaml:"projects" json:"projects"`
+	Git            GitConfig        `yaml:"git" json:"git"`
+	TitleModel     TitleModelConfig `yaml:"title_model,omitempty" json:"title_model,omitempty"`
+	ConfigDir      string           `yaml:"-" json:"-"`
+	Path           string           `yaml:"-" json:"-"`
 }
 
 func ConfigDir() (string, error) {
@@ -238,6 +305,9 @@ func (c *Config) Validate() error {
 	c.Sources.AgentDump = filepath.Clean(c.Sources.AgentDump)
 	if c.Sources.AgentDumpTimeoutSeconds < 0 {
 		return errors.New("config: sources.agent_dump_timeout_seconds must be >= 0")
+	}
+	if err := c.TitleModel.Validate(); err != nil {
+		return err
 	}
 	if len(c.Projects) == 0 {
 		return errors.New("config: at least one project is required")

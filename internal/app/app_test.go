@@ -286,7 +286,7 @@ func TestP0EndToEnd(t *testing.T) {
 		t.Fatalf("unexpected preview: %+v", hp)
 	}
 	// Historical session note is auto-written by scan.
-	rawPi := filepath.Join(vault, filepath.FromSlash(expectedRawRel("pi", "pi-old", projectDir, "", oldCreated)))
+	rawPi := filepath.Join(vault, filepath.FromSlash(expectedRawRel("pi", "pi-old", projectDir, "Please help with Go and this token [REDACTED:GITHUB_TOKEN]", oldCreated)))
 	if _, err := os.Stat(rawPi); err != nil {
 		t.Fatalf("history note should be auto-written: %v", err)
 	}
@@ -385,7 +385,7 @@ func TestP0EndToEnd(t *testing.T) {
 		t.Fatalf("preview should see one new archive: %+v", prev2)
 	}
 	ro2.Close()
-	if _, err := os.Stat(filepath.Join(vault, filepath.FromSlash(expectedRawRel("pi", "pi-new", projectDir, "", newCreated)))); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(vault, filepath.FromSlash(expectedRawRel("pi", "pi-new", projectDir, "New question about Docker and SQLite", newCreated)))); !os.IsNotExist(err) {
 		t.Fatalf("preview must not write new note")
 	}
 	scan2, err := a.Scan(false)
@@ -395,7 +395,7 @@ func TestP0EndToEnd(t *testing.T) {
 	if scan2.Archived != 1 || scan2.Conflicts != 0 {
 		t.Fatalf("unexpected second scan: %+v", scan2)
 	}
-	newRaw := filepath.Join(vault, filepath.FromSlash(expectedRawRel("pi", "pi-new", projectDir, "", newCreated)))
+	newRaw := filepath.Join(vault, filepath.FromSlash(expectedRawRel("pi", "pi-new", projectDir, "New question about Docker and SQLite", newCreated)))
 	nb, err := os.ReadFile(newRaw)
 	if err != nil {
 		t.Fatalf("new raw note missing: %v", err)

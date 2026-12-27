@@ -1,0 +1,90 @@
+package app
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/flyhigao/session2obesidian/internal/llm"
+	"github.com/flyhigao/session2obesidian/internal/model"
+	"github.com/flyhigao/session2obesidian/internal/redact"
+)
+
+const (
+	titleUserLineLimit    = 5
+	titleUserMessageLimit = 5
+)
+
+// firstUserMessagesForTitle returns up to limit non-empty effective user
+// messages after redaction. These are the only conversation fragments sent to
+// the title model.
+func firstUserMessagesForTitle(messages []model.Message, limit int) []string {
+	if limit <= 0 {
+		limit = titleUserMessageLimit
+	}
+	out := make([]string, 0, limit)
+	for _, m := range messages {
+		if !strings.EqualFold(strings.TrimSpace(m.Role), "user") {
+			continue
+		}
+		text := strings.TrimSpace(redact.Text(m.Text).Text)
+		if text == "" {
+			continue
+		}
+		out = append(out, text)
+		if len(out) == limit {
+			break
+		}
+	}
+	return out
+}
+
+func (a *App) generateSessionTitle(userMessages []string) (string, error) {
+	key, err := a.Cfg.TitleModel.ResolveAPIKey()
+	if err != nil {
+		return "", fmt.Errorf("title model: %w", err)
+	}
+	timeout := time.Duration(a.Cfg.TitleModel.TimeoutSeconds) * time.Second
+	if timeout <= 0 {
+		timeout = llm.DefaultTimeout
+	}
+	client := llm.NewClient(a.Cfg.TitleModel.BaseURL, a.Cfg.TitleModel.Model, key, timeout, a.Cfg.TitleModel.InsecureSkipVerify)
+	title, err := client.SummarizeSessionTitle(context.Background(), userMessages)
+	if err != nil {
+		return "", fmt.Errorf("title model: %w", err)
+	}
+	return title, nil
+}
+
+// fallbackTitleFromMessages derives a title for sessions whose source has no
+// title: the first five non-empty lines of the first effective user message,
+// after redaction. Lines are joined into one line for use in note headings and
+// path slugs.
+func fallbackTitleFromMessages(messages []model.Message) string {
+	for _, m := range messages {
+		if !strings.EqualFold(strings.TrimSpace(m.Role), "user") {
+			continue
+		}
+		redacted := redact.Text(m.Text).Text
+		if title := titleFromUserText(redacted); title != "" {
+			return title
+		}
+	}
+	return ""
+}
+
+func titleFromUserText(text string) string {
+	lines := make([]string, 0, titleUserLineLimit)
+	for _, rawLine := range strings.Split(text, "\n") {
+		line := strings.Join(strings.Fields(rawLine), " ")
+		if line == "" {
+			continue
+		}
+		lines = append(lines, line)
+		if len(lines) == titleUserLineLimit {
+			break
+		}
+	}
+	return strings.Join(lines, " ")
+}

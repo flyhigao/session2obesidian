@@ -1,14 +1,20 @@
 package app
 
 import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/flyhigao/session2obesidian/internal/config"
 	"github.com/flyhigao/session2obesidian/internal/model"
+	"github.com/flyhigao/session2obesidian/internal/render"
 	"github.com/flyhigao/session2obesidian/internal/store"
 )
 
@@ -201,7 +207,7 @@ func TestTrustedSessionConflictPreviewAndRetry(t *testing.T) {
 		{id: "n2", role: "user", text: "Second note", at: created.Add(2 * time.Second)},
 		{id: "n3", role: "user", text: "Third note", at: created.Add(3 * time.Second)},
 	}, nil)
-	expectedRaw := filepath.Join(e.vault, filepath.FromSlash(expectedRawRel("pi", "pi-new", e.projectDir, "", created)))
+	expectedRaw := filepath.Join(e.vault, filepath.FromSlash(expectedRawRel("pi", "pi-new", e.projectDir, "New session note", created)))
 	mustWriteFile(t, expectedRaw, []byte("preexisting user file\n"))
 
 	ro, err := OpenReadOnly(e.configPath)
@@ -542,6 +548,51 @@ func TestTitleChangeKeepsRawPathAndInternalLinksStable(t *testing.T) {
 	}
 }
 
+func TestPiTitleFallbackUsesFirstUserFiveLines(t *testing.T) {
+	e := setupRegressionEnv(t)
+	a := e.initApp(t)
+	defer a.Close()
+
+	created := time.Now().UTC().Add(5 * time.Second)
+	writePiSession(t, e.piRoot, "title-fallback.jsonl", "pi-title-fallback", e.projectDir, created, []piMsg{
+		{id: "u1", role: "user", text: "  第一行  标题\n\n第二行 ghp_abcdefghijklmnopqrstuvwxyz1234567890\n第三行\n第四行\n第五行\n第六行不应进入标题", at: created.Add(time.Second)},
+		{id: "u2", role: "user", text: "第二问", at: created.Add(2 * time.Second)},
+		{id: "u3", role: "user", text: "第三问", at: created.Add(3 * time.Second)},
+	}, nil)
+
+	res, err := a.Scan(false)
+	if err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	if res.Archived != 1 || res.Conflicts != 0 {
+		t.Fatalf("unexpected scan result: %+v", res)
+	}
+	sess, err := a.Store.GetSessionBySource("pi", "pi-title-fallback")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantTitle := "第一行 标题 第二行 [REDACTED:GITHUB_TOKEN] 第三行 第四行 第五行"
+	if sess.Title != wantTitle {
+		t.Fatalf("title=%q want %q", sess.Title, wantTitle)
+	}
+	if strings.Contains(sess.Title, "第六行") || strings.Contains(sess.Title, "ghp_") {
+		t.Fatalf("title contains line beyond fifth or raw secret: %q", sess.Title)
+	}
+	if strings.Contains(sess.RawPath, "untitled-") {
+		t.Fatalf("raw path should use derived title, got %q", sess.RawPath)
+	}
+	note, err := os.ReadFile(filepath.Join(e.vault, filepath.FromSlash(sess.RawPath)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(note), "# "+wantTitle+"\n") {
+		t.Fatalf("note heading missing derived title:\n%s", note)
+	}
+	if strings.Contains(string(note), "ghp_abcdefghijklmnopqrstuvwxyz1234567890") {
+		t.Fatalf("note leaked raw secret:\n%s", note)
+	}
+}
+
 func TestInitSkipsSessionsBelowUserMessageThreshold(t *testing.T) {
 	e := setupRegressionEnv(t)
 	created := time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC)
@@ -635,4 +686,154 @@ func TestScanCollidingShortIDsGetDistinctPaths(t *testing.T) {
 			t.Fatalf("note %s does not contain source id %s", sess.RawPath, sess.SourceID)
 		}
 	}
+}
+
+func TestScanGeneratesTitleWithModelFromFirstFiveUserMessages(t *testing.T) {
+	e := setupRegressionEnv(t)
+	a := e.initApp(t)
+	a.Close()
+
+	type chatMessage struct {
+		Role    string `json:"role"`
+		Content string `json:"content"`
+	}
+	var (
+		mu          sync.Mutex
+		calls       int
+		authHeader  string
+		modelName   string
+		chatRequest []chatMessage
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" {
+			http.NotFound(w, r)
+			return
+		}
+		var payload struct {
+			Model    string        `json:"model"`
+			Messages []chatMessage `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		calls++
+		authHeader = r.Header.Get("Authorization")
+		modelName = payload.Model
+		chatRequest = payload.Messages
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"标题：模型生成标题。\n补充解释"}}]}`)
+	}))
+	defer srv.Close()
+
+	cfg, err := config.Load(e.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.TitleModel = config.TitleModelConfig{
+		BaseURL:        srv.URL + "/v1",
+		Model:          "test-title-model",
+		APIKey:         "test-title-key",
+		TimeoutSeconds: 5,
+	}
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	created := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	sessionID := "01b3b3b3-0000-7000-8000-000000000001"
+	var msgs []piMsg
+	for i := 1; i <= 6; i++ {
+		text := fmt.Sprintf("user message %d", i)
+		if i == 1 {
+			text = "use key sk-aaaaaaaaaaaaaaaaaaaaaaaa please fix the title"
+		}
+		msgs = append(msgs,
+			piMsg{id: fmt.Sprintf("u%d", i), role: "user", text: text, at: created.Add(time.Duration(2*i) * time.Second)},
+			piMsg{id: fmt.Sprintf("a%d", i), role: "assistant", text: "assistant reply should not be sent", at: created.Add(time.Duration(2*i+1) * time.Second)},
+		)
+	}
+	writePiSession(t, e.piRoot, "model-title.jsonl", sessionID, e.projectDir, created, msgs, nil)
+
+	reopened, err := Open(e.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+
+	preview, err := reopened.Scan(true)
+	if err != nil {
+		t.Fatalf("preview scan: %v", err)
+	}
+	if len(preview.Issues) != 0 {
+		t.Fatalf("preview issues: %+v", preview.Issues)
+	}
+	mu.Lock()
+	if calls != 0 {
+		t.Fatalf("preview must not call title model, calls=%d", calls)
+	}
+	mu.Unlock()
+
+	scan, err := reopened.Scan(false)
+	if err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	if scan.Archived != 1 || len(scan.Issues) != 0 {
+		t.Fatalf("scan result=%+v", scan)
+	}
+	mu.Lock()
+	if calls != 1 || authHeader != "Bearer test-title-key" || modelName != "test-title-model" {
+		t.Fatalf("model request calls=%d auth=%q model=%q", calls, authHeader, modelName)
+	}
+	var sentUser string
+	for _, m := range chatRequest {
+		if m.Role == "user" {
+			sentUser = m.Content
+		}
+	}
+	mu.Unlock()
+	if !strings.Contains(sentUser, "[REDACTED:API_KEY]") || strings.Contains(sentUser, "sk-aaaaaaaaaaaaaaaaaaaaaaaa") {
+		t.Fatalf("title request was not redacted: %q", sentUser)
+	}
+	for i := 2; i <= 5; i++ {
+		if !strings.Contains(sentUser, fmt.Sprintf("user message %d", i)) {
+			t.Fatalf("title request missing user message %d: %q", i, sentUser)
+		}
+	}
+	if strings.Contains(sentUser, "user message 6") || strings.Contains(sentUser, "assistant reply") {
+		t.Fatalf("title request must contain only first five user messages: %q", sentUser)
+	}
+
+	sess, err := reopened.Store.GetSessionBySource("pi", sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sess.Title != "模型生成标题" {
+		t.Fatalf("stored title=%q", sess.Title)
+	}
+	if wantSuffix := render.TitleSlug(sess.Title) + "-202601-pi-" + sessionID[:8] + ".md"; !strings.HasSuffix(sess.RawPath, wantSuffix) {
+		t.Fatalf("raw path=%q want suffix %q", sess.RawPath, wantSuffix)
+	}
+	noteBytes, err := os.ReadFile(filepath.Join(e.vault, filepath.FromSlash(sess.RawPath)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(noteBytes), "# 模型生成标题") {
+		t.Fatalf("note missing generated heading:\n%s", noteBytes)
+	}
+
+	second, err := reopened.Scan(false)
+	if err != nil {
+		t.Fatalf("second Scan: %v", err)
+	}
+	if second.Archived != 0 || second.Updated != 0 || len(second.Issues) != 0 {
+		t.Fatalf("second scan should be stable: %+v", second)
+	}
+	mu.Lock()
+	if calls != 1 {
+		t.Fatalf("existing title must be reused without another model call, calls=%d", calls)
+	}
+	mu.Unlock()
 }

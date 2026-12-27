@@ -298,7 +298,10 @@ func (a *App) Scan(preview bool) (*ScanResult, error) {
 	}
 
 	for _, ref := range uniqueMain {
-		ps, err := a.Prepare(ref)
+		ps, err := a.PrepareWithOptions(ref, PrepareOptions{
+			AllowTitleModel: !preview,
+			MinUserMessages: MinimumUserMessages,
+		})
 		if err != nil {
 			res.addIssue(ref.Agent, ref.SourceID, ref.SourcePath, "parse/redact failed: "+err.Error())
 			continue
