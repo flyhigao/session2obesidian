@@ -44,6 +44,42 @@ type Session struct {
 	ApprovedAt string
 	CreatedAt  string
 	UpdatedAt  string
+
+	OriginDeviceID string
+	OwnerDeviceID  string
+	OwnerInstallID string
+	OwnerEpoch     int
+	Timezone       string
+	ParentSession  string
+	RulesVersion   string
+	RulesHash      string
+}
+
+type ForkGrant struct {
+	Agent         string
+	SourceID      string
+	ParentSession string
+	ExcludedCount int
+	PrefixDigest  string
+	Reason        string
+	ConfirmedAt   string
+}
+
+type OwnershipTransfer struct {
+	ID            int64
+	SessionID     int64
+	Agent         string
+	SourceID      string
+	FromDeviceID  string
+	FromInstallID string
+	FromEpoch     int
+	ToDeviceID    string
+	ToInstallID   string
+	ToEpoch       int
+	Status        string
+	Reason        string
+	CreatedAt     string
+	UpdatedAt     string
 }
 
 type Message struct {
@@ -283,13 +319,83 @@ func (s *Store) migrate() error {
 			updated_at TEXT NOT NULL,
 			PRIMARY KEY(agent, source_id)
 		);`,
+		`CREATE TABLE IF NOT EXISTS fork_grants (
+			agent TEXT NOT NULL,
+			source_id TEXT NOT NULL,
+			parent_session TEXT NOT NULL DEFAULT '',
+			excluded_count INTEGER NOT NULL DEFAULT 0,
+			prefix_digest TEXT NOT NULL DEFAULT '',
+			reason TEXT NOT NULL DEFAULT '',
+			confirmed_at TEXT NOT NULL DEFAULT '',
+			PRIMARY KEY(agent, source_id)
+		);`,
+		`CREATE TABLE IF NOT EXISTS ownership_transfers (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			session_id INTEGER NOT NULL DEFAULT 0,
+			agent TEXT NOT NULL DEFAULT '',
+			source_id TEXT NOT NULL DEFAULT '',
+			from_device_id TEXT NOT NULL DEFAULT '',
+			from_install_id TEXT NOT NULL DEFAULT '',
+			from_epoch INTEGER NOT NULL DEFAULT 0,
+			to_device_id TEXT NOT NULL DEFAULT '',
+			to_install_id TEXT NOT NULL DEFAULT '',
+			to_epoch INTEGER NOT NULL DEFAULT 0,
+			status TEXT NOT NULL DEFAULT '',
+			reason TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL
+		);`,
 		`CREATE TABLE IF NOT EXISTS schema_info (key TEXT PRIMARY KEY, value TEXT NOT NULL);`,
-		`INSERT INTO schema_info(key, value) VALUES ('version', '2') ON CONFLICT(key) DO UPDATE SET value=excluded.value;`,
+		`INSERT INTO schema_info(key, value) VALUES ('version', '3') ON CONFLICT(key) DO UPDATE SET value=excluded.value;`,
 	}
 	for _, q := range stmts {
 		if _, err := s.db.Exec(q); err != nil {
 			return fmt.Errorf("migrate: %w", err)
 		}
+	}
+	// Forward-compatible additive migration for databases created by P0/P1.
+	columns := []struct{ name, def string }{
+		{"origin_device_id", "TEXT NOT NULL DEFAULT ''"},
+		{"owner_device_id", "TEXT NOT NULL DEFAULT ''"},
+		{"owner_install_id", "TEXT NOT NULL DEFAULT ''"},
+		{"owner_epoch", "INTEGER NOT NULL DEFAULT 0"},
+		{"timezone", "TEXT NOT NULL DEFAULT ''"},
+		{"parent_session", "TEXT NOT NULL DEFAULT ''"},
+		{"rules_version", "TEXT NOT NULL DEFAULT ''"},
+		{"rules_hash", "TEXT NOT NULL DEFAULT ''"},
+	}
+	for _, c := range columns {
+		if err := s.ensureColumn("sessions", c.name, c.def); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) ensureColumn(table, column, def string) error {
+	rows, err := s.db.Query(`PRAGMA table_info(` + table + `)`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull, pk int
+		var dflt any
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			return err
+		}
+		if name == column {
+			return nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	rows.Close()
+	if _, err := s.db.Exec(`ALTER TABLE ` + table + ` ADD COLUMN ` + column + ` ` + def); err != nil {
+		return fmt.Errorf("migrate add %s.%s: %w", table, column, err)
 	}
 	return nil
 }
@@ -347,11 +453,11 @@ func (s *Store) GetMeta(key string) (string, bool, error) {
 	return v, true, nil
 }
 
-const sessionCols = `id, agent, source_id, source_path, source_kind, project, title, started_at, raw_path, status, source_hash, note_hash, baseline_at, approved_at, created_at, updated_at`
+const sessionCols = `id, agent, source_id, source_path, source_kind, project, title, started_at, raw_path, status, source_hash, note_hash, baseline_at, approved_at, created_at, updated_at, origin_device_id, owner_device_id, owner_install_id, owner_epoch, timezone, parent_session, rules_version, rules_hash`
 
 func scanSession(sc interface{ Scan(...any) error }) (*Session, error) {
 	var x Session
-	err := sc.Scan(&x.ID, &x.Agent, &x.SourceID, &x.SourcePath, &x.SourceKind, &x.Project, &x.Title, &x.StartedAt, &x.RawPath, &x.Status, &x.SourceHash, &x.NoteHash, &x.BaselineAt, &x.ApprovedAt, &x.CreatedAt, &x.UpdatedAt)
+	err := sc.Scan(&x.ID, &x.Agent, &x.SourceID, &x.SourcePath, &x.SourceKind, &x.Project, &x.Title, &x.StartedAt, &x.RawPath, &x.Status, &x.SourceHash, &x.NoteHash, &x.BaselineAt, &x.ApprovedAt, &x.CreatedAt, &x.UpdatedAt, &x.OriginDeviceID, &x.OwnerDeviceID, &x.OwnerInstallID, &x.OwnerEpoch, &x.Timezone, &x.ParentSession, &x.RulesVersion, &x.RulesHash)
 	if err != nil {
 		return nil, err
 	}
@@ -462,9 +568,9 @@ func (s *Store) InsertSession(x Session) (int64, error) {
 	if x.UpdatedAt == "" {
 		x.UpdatedAt = now
 	}
-	res, err := s.db.Exec(`INSERT INTO sessions(agent, source_id, source_path, source_kind, project, title, started_at, raw_path, status, source_hash, note_hash, baseline_at, approved_at, created_at, updated_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		x.Agent, x.SourceID, x.SourcePath, x.SourceKind, x.Project, x.Title, x.StartedAt, x.RawPath, x.Status, x.SourceHash, x.NoteHash, x.BaselineAt, x.ApprovedAt, x.CreatedAt, x.UpdatedAt)
+	res, err := s.db.Exec(`INSERT INTO sessions(agent, source_id, source_path, source_kind, project, title, started_at, raw_path, status, source_hash, note_hash, baseline_at, approved_at, created_at, updated_at, origin_device_id, owner_device_id, owner_install_id, owner_epoch, timezone, parent_session, rules_version, rules_hash)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		x.Agent, x.SourceID, x.SourcePath, x.SourceKind, x.Project, x.Title, x.StartedAt, x.RawPath, x.Status, x.SourceHash, x.NoteHash, x.BaselineAt, x.ApprovedAt, x.CreatedAt, x.UpdatedAt, x.OriginDeviceID, x.OwnerDeviceID, x.OwnerInstallID, x.OwnerEpoch, x.Timezone, x.ParentSession, x.RulesVersion, x.RulesHash)
 	if err != nil {
 		return 0, err
 	}
@@ -473,8 +579,8 @@ func (s *Store) InsertSession(x Session) (int64, error) {
 
 func (s *Store) UpdateSession(x *Session) error {
 	x.UpdatedAt = nowRFC3339()
-	_, err := s.db.Exec(`UPDATE sessions SET source_path=?, source_kind=?, project=?, title=?, started_at=?, raw_path=?, status=?, source_hash=?, note_hash=?, baseline_at=?, approved_at=?, updated_at=? WHERE id=?`,
-		x.SourcePath, x.SourceKind, x.Project, x.Title, x.StartedAt, x.RawPath, x.Status, x.SourceHash, x.NoteHash, x.BaselineAt, x.ApprovedAt, x.UpdatedAt, x.ID)
+	_, err := s.db.Exec(`UPDATE sessions SET source_path=?, source_kind=?, project=?, title=?, started_at=?, raw_path=?, status=?, source_hash=?, note_hash=?, baseline_at=?, approved_at=?, updated_at=?, origin_device_id=?, owner_device_id=?, owner_install_id=?, owner_epoch=?, timezone=?, parent_session=?, rules_version=?, rules_hash=? WHERE id=?`,
+		x.SourcePath, x.SourceKind, x.Project, x.Title, x.StartedAt, x.RawPath, x.Status, x.SourceHash, x.NoteHash, x.BaselineAt, x.ApprovedAt, x.UpdatedAt, x.OriginDeviceID, x.OwnerDeviceID, x.OwnerInstallID, x.OwnerEpoch, x.Timezone, x.ParentSession, x.RulesVersion, x.RulesHash, x.ID)
 	return err
 }
 
@@ -713,4 +819,138 @@ func (s *Store) LatestGitTxn() (*GitTxn, error) {
 func FileSHA256(data []byte) string {
 	sum := sha256.Sum256(data)
 	return fmt.Sprintf("%x", sum[:])
+}
+
+// BackupTo writes a consistent snapshot of the database using VACUUM INTO.
+// The target is written atomically so a partial backup never replaces a path.
+func (s *Store) BackupTo(path string) error {
+	if strings.TrimSpace(path) == "" {
+		return fmt.Errorf("backup path is empty")
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return fmt.Errorf("create backup dir: %w", err)
+	}
+	tmp := fmt.Sprintf("%s.tmp-%d", path, time.Now().UnixNano())
+	_ = os.Remove(tmp)
+	escaped := strings.ReplaceAll(tmp, "'", "''")
+	if _, err := s.db.Exec(`VACUUM INTO '` + escaped + `'`); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("backup database: %w", err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("finalize backup: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) GetForkGrant(agent, sourceID string) (*ForkGrant, error) {
+	var g ForkGrant
+	err := s.db.QueryRow(`SELECT agent, source_id, parent_session, excluded_count, prefix_digest, reason, confirmed_at FROM fork_grants WHERE agent=? AND source_id=?`, agent, sourceID).
+		Scan(&g.Agent, &g.SourceID, &g.ParentSession, &g.ExcludedCount, &g.PrefixDigest, &g.Reason, &g.ConfirmedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &g, nil
+}
+
+func (s *Store) SetForkGrant(g *ForkGrant) error {
+	if g == nil {
+		return fmt.Errorf("fork grant is nil")
+	}
+	if g.ConfirmedAt == "" {
+		g.ConfirmedAt = nowRFC3339()
+	}
+	_, err := s.db.Exec(`INSERT INTO fork_grants(agent, source_id, parent_session, excluded_count, prefix_digest, reason, confirmed_at)
+		VALUES(?,?,?,?,?,?,?)
+		ON CONFLICT(agent, source_id) DO UPDATE SET parent_session=excluded.parent_session, excluded_count=excluded.excluded_count,
+		prefix_digest=excluded.prefix_digest, reason=excluded.reason, confirmed_at=excluded.confirmed_at`,
+		g.Agent, g.SourceID, g.ParentSession, g.ExcludedCount, g.PrefixDigest, g.Reason, g.ConfirmedAt)
+	return err
+}
+
+func (s *Store) DeleteForkGrant(agent, sourceID string) (bool, error) {
+	res, err := s.db.Exec(`DELETE FROM fork_grants WHERE agent=? AND source_id=?`, agent, sourceID)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+func (s *Store) ListForkGrants() ([]ForkGrant, error) {
+	rows, err := s.db.Query(`SELECT agent, source_id, parent_session, excluded_count, prefix_digest, reason, confirmed_at FROM fork_grants ORDER BY agent, source_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ForkGrant
+	for rows.Next() {
+		var g ForkGrant
+		if err := rows.Scan(&g.Agent, &g.SourceID, &g.ParentSession, &g.ExcludedCount, &g.PrefixDigest, &g.Reason, &g.ConfirmedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, g)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) CreateOwnershipTransfer(t *OwnershipTransfer) (int64, error) {
+	if t == nil {
+		return 0, fmt.Errorf("ownership transfer is nil")
+	}
+	now := nowRFC3339()
+	if t.CreatedAt == "" {
+		t.CreatedAt = now
+	}
+	t.UpdatedAt = now
+	res, err := s.db.Exec(`INSERT INTO ownership_transfers(session_id, agent, source_id, from_device_id, from_install_id, from_epoch, to_device_id, to_install_id, to_epoch, status, reason, created_at, updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		t.SessionID, t.Agent, t.SourceID, t.FromDeviceID, t.FromInstallID, t.FromEpoch, t.ToDeviceID, t.ToInstallID, t.ToEpoch, t.Status, t.Reason, t.CreatedAt, t.UpdatedAt)
+	if err != nil {
+		return 0, err
+	}
+	id, err := res.LastInsertId()
+	t.ID = id
+	return id, err
+}
+
+func (s *Store) UpdateOwnershipTransferStatus(id int64, status string) error {
+	_, err := s.db.Exec(`UPDATE ownership_transfers SET status=?, updated_at=? WHERE id=?`, status, nowRFC3339(), id)
+	return err
+}
+
+func (s *Store) LatestOwnershipTransfer(agent, sourceID string) (*OwnershipTransfer, error) {
+	var t OwnershipTransfer
+	err := s.db.QueryRow(`SELECT id, session_id, agent, source_id, from_device_id, from_install_id, from_epoch, to_device_id, to_install_id, to_epoch, status, reason, created_at, updated_at
+		FROM ownership_transfers WHERE agent=? AND source_id=? ORDER BY id DESC LIMIT 1`, agent, sourceID).
+		Scan(&t.ID, &t.SessionID, &t.Agent, &t.SourceID, &t.FromDeviceID, &t.FromInstallID, &t.FromEpoch, &t.ToDeviceID, &t.ToInstallID, &t.ToEpoch, &t.Status, &t.Reason, &t.CreatedAt, &t.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &t, nil
+}
+
+func (s *Store) ListOwnershipTransfers(agent, sourceID string) ([]OwnershipTransfer, error) {
+	rows, err := s.db.Query(`SELECT id, session_id, agent, source_id, from_device_id, from_install_id, from_epoch, to_device_id, to_install_id, to_epoch, status, reason, created_at, updated_at
+		FROM ownership_transfers WHERE agent=? AND source_id=? ORDER BY id`, agent, sourceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []OwnershipTransfer
+	for rows.Next() {
+		var t OwnershipTransfer
+		if err := rows.Scan(&t.ID, &t.SessionID, &t.Agent, &t.SourceID, &t.FromDeviceID, &t.FromInstallID, &t.FromEpoch, &t.ToDeviceID, &t.ToInstallID, &t.ToEpoch, &t.Status, &t.Reason, &t.CreatedAt, &t.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
 }

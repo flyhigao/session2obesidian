@@ -27,6 +27,8 @@ type RawNoteInput struct {
 	Location        *time.Location
 	RawSessionsDir  string
 	DeviceName      string
+	ParentSession   string
+	Management      *ManagementBlock
 	// RawNotePath is the actual vault-relative raw note path. When set it is
 	// used for internal anchor links so a later title change does not break
 	// links in an existing note whose path stays stable.
@@ -34,16 +36,17 @@ type RawNoteInput struct {
 }
 
 type frontmatter struct {
-	Type       string   `yaml:"type"`
-	Agent      string   `yaml:"agent"`
-	SessionID  string   `yaml:"session_id"`
-	Project    string   `yaml:"project"`
-	Date       string   `yaml:"date"`
-	StartedAt  string   `yaml:"started_at"`
-	EndedAt    string   `yaml:"ended_at,omitempty"`
-	SourcePath string   `yaml:"source_path"`
-	Tags       []string `yaml:"tags"`
-	S2OSchema  int      `yaml:"s2o_schema"`
+	Type          string   `yaml:"type"`
+	Agent         string   `yaml:"agent"`
+	SessionID     string   `yaml:"session_id"`
+	Project       string   `yaml:"project"`
+	Date          string   `yaml:"date"`
+	StartedAt     string   `yaml:"started_at"`
+	EndedAt       string   `yaml:"ended_at,omitempty"`
+	SourcePath    string   `yaml:"source_path"`
+	ParentSession string   `yaml:"parent_session,omitempty"`
+	Tags          []string `yaml:"tags"`
+	S2OSchema     int      `yaml:"s2o_schema"`
 }
 
 func frontmatterBlock(v any) (string, error) {
@@ -331,16 +334,17 @@ func RenderRawNote(in RawNoteInput) (string, error) {
 	}
 
 	fm := frontmatter{
-		Type:       "session",
-		Agent:      in.Ref.Agent,
-		SessionID:  in.Ref.SourceID,
-		Project:    in.Project.Name,
-		Date:       localDate(started, loc),
-		StartedAt:  started.In(loc).Format(time.RFC3339),
-		EndedAt:    ended.In(loc).Format(time.RFC3339),
-		SourcePath: in.Ref.SourcePath,
-		Tags:       tags,
-		S2OSchema:  SchemaVersion,
+		Type:          "session",
+		Agent:         in.Ref.Agent,
+		SessionID:     in.Ref.SourceID,
+		Project:       in.Project.Name,
+		Date:          localDate(started, loc),
+		StartedAt:     started.In(loc).Format(time.RFC3339),
+		EndedAt:       ended.In(loc).Format(time.RFC3339),
+		SourcePath:    in.Ref.SourcePath,
+		ParentSession: strings.TrimSpace(in.ParentSession),
+		Tags:          tags,
+		S2OSchema:     SchemaVersion,
 	}
 	head, err := frontmatterBlock(fm)
 	if err != nil {
@@ -357,8 +361,8 @@ func RenderRawNote(in RawNoteInput) (string, error) {
 	}
 
 	var b strings.Builder
-	b.WriteString(head)
-	b.WriteString("\n# " + title + "\n\n")
+	b.WriteString(EscapeManagementMarker(head))
+	b.WriteString("\n# " + EscapeManagementMarker(title) + "\n\n")
 	b.WriteString(fmt.Sprintf("- 时间: %s ~ %s\n", started.In(loc).Format(time.RFC3339), ended.In(loc).Format(time.RFC3339)))
 	if in.Project.Name != "" {
 		projectNote := trimMD(ProjectNoteRelPath(in.Project))
@@ -403,10 +407,26 @@ func RenderRawNote(in RawNoteInput) (string, error) {
 		}
 		b.WriteString(fmt.Sprintf("### 消息 %d · %s%s\n\n", i+1, m.Role, clock))
 		text := strings.TrimRight(m.Text, "\n")
-		b.WriteString(text)
+		b.WriteString(EscapeManagementMarker(text))
 		b.WriteString("\n^" + anchorForMessage(m) + "\n\n")
 	}
-	return strings.TrimRight(b.String(), "\n") + "\n", nil
+	body := strings.TrimRight(b.String(), "\n") + "\n"
+	if in.Management != nil {
+		mb := *in.Management
+		if strings.TrimSpace(mb.RawPath) == "" {
+			if rp := strings.TrimSpace(in.RawNotePath); rp != "" {
+				mb.RawPath = rp
+			} else {
+				mb.RawPath = RawNoteRelPath(in.Ref, in.DeviceName, loc, started, in.RawSessionsDir)
+			}
+		}
+		out, err := EncodeManagementBlock(body, &mb)
+		if err != nil {
+			return "", err
+		}
+		return out, nil
+	}
+	return body, nil
 }
 
 func formatCounts(counts map[string]int) string {

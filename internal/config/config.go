@@ -15,12 +15,18 @@ import (
 
 const Schema = 1
 
+type ExtraSource struct {
+	Agent string `yaml:"agent" json:"agent"`
+	Root  string `yaml:"root" json:"root"`
+}
+
 type SourceConfig struct {
-	PiRoot                  string   `yaml:"pi_root" json:"pi_root"`
-	DshHome                 string   `yaml:"dsh_home" json:"dsh_home"`
-	DshHomes                []string `yaml:"dsh_homes,omitempty" json:"dsh_homes,omitempty"`
-	AgentDump               string   `yaml:"agent_dump" json:"agent_dump"`
-	AgentDumpTimeoutSeconds int      `yaml:"agent_dump_timeout_seconds,omitempty" json:"agent_dump_timeout_seconds,omitempty"`
+	PiRoot                  string        `yaml:"pi_root" json:"pi_root"`
+	ExtraSources            []ExtraSource `yaml:"extra_sources,omitempty" json:"extra_sources,omitempty"`
+	DshHome                 string        `yaml:"dsh_home" json:"dsh_home"`
+	DshHomes                []string      `yaml:"dsh_homes,omitempty" json:"dsh_homes,omitempty"`
+	AgentDump               string        `yaml:"agent_dump" json:"agent_dump"`
+	AgentDumpTimeoutSeconds int           `yaml:"agent_dump_timeout_seconds,omitempty" json:"agent_dump_timeout_seconds,omitempty"`
 }
 
 // DshRoots returns the primary DSH home followed by any additional homes,
@@ -141,22 +147,23 @@ type ActivityConfig struct {
 }
 
 type Config struct {
-	Schema         int              `yaml:"schema" json:"schema"`
-	DeviceID       string           `yaml:"device_id" json:"device_id"`
-	DeviceName     string           `yaml:"device_name" json:"device_name"`
-	Timezone       string           `yaml:"timezone" json:"timezone"`
-	VaultRepo      string           `yaml:"vault_repo" json:"vault_repo"`
-	RawSessionsDir string           `yaml:"raw_sessions_dir" json:"raw_sessions_dir"`
-	AttachmentsDir string           `yaml:"attachments_dir,omitempty" json:"attachments_dir,omitempty"`
-	VocabPath      string           `yaml:"vocab_path" json:"vocab_path"`
-	Sources        SourceConfig     `yaml:"sources" json:"sources"`
-	Projects       []Project        `yaml:"projects" json:"projects"`
-	Git            GitConfig        `yaml:"git" json:"git"`
-	TitleModel     TitleModelConfig `yaml:"title_model,omitempty" json:"title_model,omitempty"`
-	Schedule       ScheduleConfig   `yaml:"schedule,omitempty" json:"schedule,omitempty"`
-	Activity       ActivityConfig   `yaml:"activity,omitempty" json:"activity,omitempty"`
-	ConfigDir      string           `yaml:"-" json:"-"`
-	Path           string           `yaml:"-" json:"-"`
+	Schema          int              `yaml:"schema" json:"schema"`
+	DeviceID        string           `yaml:"device_id" json:"device_id"`
+	DeviceName      string           `yaml:"device_name" json:"device_name"`
+	Timezone        string           `yaml:"timezone" json:"timezone"`
+	VaultRepo       string           `yaml:"vault_repo" json:"vault_repo"`
+	RawSessionsDir  string           `yaml:"raw_sessions_dir" json:"raw_sessions_dir"`
+	AttachmentsDir  string           `yaml:"attachments_dir,omitempty" json:"attachments_dir,omitempty"`
+	VocabPath       string           `yaml:"vocab_path" json:"vocab_path"`
+	RedactRulesPath string           `yaml:"redact_rules_path,omitempty" json:"redact_rules_path,omitempty"`
+	Sources         SourceConfig     `yaml:"sources" json:"sources"`
+	Projects        []Project        `yaml:"projects" json:"projects"`
+	Git             GitConfig        `yaml:"git" json:"git"`
+	TitleModel      TitleModelConfig `yaml:"title_model,omitempty" json:"title_model,omitempty"`
+	Schedule        ScheduleConfig   `yaml:"schedule,omitempty" json:"schedule,omitempty"`
+	Activity        ActivityConfig   `yaml:"activity,omitempty" json:"activity,omitempty"`
+	ConfigDir       string           `yaml:"-" json:"-"`
+	Path            string           `yaml:"-" json:"-"`
 }
 
 func ConfigDir() (string, error) {
@@ -323,6 +330,38 @@ func (c *Config) Validate() error {
 	c.Sources.AgentDump = filepath.Clean(c.Sources.AgentDump)
 	if c.Sources.AgentDumpTimeoutSeconds < 0 {
 		return errors.New("config: sources.agent_dump_timeout_seconds must be >= 0")
+	}
+	for i := range c.Sources.ExtraSources {
+		x := &c.Sources.ExtraSources[i]
+		x.Agent = strings.TrimSpace(x.Agent)
+		x.Root = strings.TrimSpace(x.Root)
+		if x.Agent == "" {
+			return fmt.Errorf("config: sources.extra_sources[%d].agent is required", i)
+		}
+		for _, r := range x.Agent {
+			if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '_' || r == '-') {
+				return fmt.Errorf("config: sources.extra_sources[%d].agent %q must contain only lowercase letters, digits, hyphens or underscores", i, x.Agent)
+			}
+		}
+		if x.Root == "" || !filepath.IsAbs(x.Root) {
+			return fmt.Errorf("config: sources.extra_sources[%d].root must be an absolute path", i)
+		}
+		x.Root = filepath.Clean(x.Root)
+	}
+	if strings.TrimSpace(c.RedactRulesPath) != "" {
+		p := strings.TrimSpace(c.RedactRulesPath)
+		if !filepath.IsAbs(p) {
+			base := c.ConfigDir
+			if base == "" {
+				base = filepath.Dir(c.Path)
+			}
+			p = filepath.Join(base, p)
+		}
+		abs, err := filepath.Abs(p)
+		if err != nil {
+			return fmt.Errorf("config: redact_rules_path: %w", err)
+		}
+		c.RedactRulesPath = filepath.Clean(abs)
 	}
 	if err := c.TitleModel.Validate(); err != nil {
 		return err

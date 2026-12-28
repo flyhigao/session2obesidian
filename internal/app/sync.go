@@ -41,6 +41,13 @@ func (a *App) Sync(ctx context.Context, message string) (*SyncResult, error) {
 	if len(conflicts) > 0 {
 		return nil, fmt.Errorf("managed note conflicts detected; resolve manually before sync:\n  - %s", strings.Join(conflicts, "\n  - "))
 	}
+	unresolved, err := a.unresolvedRuleHashes()
+	if err != nil {
+		return nil, err
+	}
+	if len(unresolved) > 0 {
+		return nil, fmt.Errorf("sync blocked: redaction rules changed and %d session(s) still retain old-rule notes (%s); run `s2o rules check`, review/rotate exposed credentials, and re-scan before publishing", len(unresolved), strings.Join(unresolved, ", "))
+	}
 	managed, err := a.Store.ListManagedFiles()
 	if err != nil {
 		return nil, err

@@ -26,6 +26,8 @@ type SessionRef struct {
 	DSHRelPath string `json:"-"`
 	// DSHCompressed records whether the DSH log is zstd compressed.
 	DSHCompressed bool `json:"-"`
+	// ParentSession is the source session id declared by a fork header.
+	ParentSession string `json:"parent_session,omitempty"`
 	// PiOrigin/PiParent are header hints used only for classification.
 	HasParent bool `json:"-"`
 }
@@ -58,14 +60,16 @@ type Inventory struct {
 	DshHomes           []string
 	Pi                 []SessionRef
 	DSH                []SessionRef
+	Extra              []SessionRef
 	Issues             []Issue
 	SkippedBlacklisted int
 }
 
 func (inv *Inventory) All() []SessionRef {
-	out := make([]SessionRef, 0, len(inv.Pi)+len(inv.DSH))
+	out := make([]SessionRef, 0, len(inv.Pi)+len(inv.DSH)+len(inv.Extra))
 	out = append(out, inv.Pi...)
 	out = append(out, inv.DSH...)
+	out = append(out, inv.Extra...)
 	return out
 }
 

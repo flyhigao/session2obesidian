@@ -23,11 +23,14 @@ import (
 )
 
 type App struct {
-	Cfg      *config.Config
-	Store    *store.Store
-	Vocab    *knowledge.Vocab
-	VocabRaw []byte
-	Loc      *time.Location
+	Cfg            *config.Config
+	Store          *store.Store
+	Vocab          *knowledge.Vocab
+	VocabRaw       []byte
+	Rules          *redact.Engine
+	InstallID      string
+	SourceRegistry *source.Registry
+	Loc            *time.Location
 	// Now is optional and used by tests to make activity/schedule decisions
 	// deterministic. Nil means the current UTC time.
 	Now func() time.Time
@@ -97,6 +100,19 @@ func openWithConfig(cfg *config.Config, ro bool) (*App, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load vocabulary %s: %w", cfg.VocabPath, err)
 	}
+	rules, err := redact.LoadEngine(cfg.RedactRulesPath)
+	if err != nil {
+		return nil, fmt.Errorf("load redaction rules: %w", err)
+	}
+	installID := ""
+	if !ro {
+		installID, err = ensureInstallID(cfg.ConfigDir)
+		if err != nil {
+			return nil, fmt.Errorf("initialize install id: %w", err)
+		}
+	} else {
+		installID, _ = readInstallID(cfg.ConfigDir)
+	}
 	dbPath := DBPath(cfg)
 	var st *store.Store
 	if ro {
@@ -112,7 +128,33 @@ func openWithConfig(cfg *config.Config, ro bool) (*App, error) {
 			return nil, fmt.Errorf("open state database: %w", err)
 		}
 	}
-	return &App{Cfg: cfg, Store: st, Vocab: vocab, VocabRaw: raw, Loc: loc}, nil
+	return &App{Cfg: cfg, Store: st, Vocab: vocab, VocabRaw: raw, Rules: rules, InstallID: installID, SourceRegistry: source.DefaultRegistry(), Loc: loc}, nil
+}
+
+func (a *App) rulesEngine() *redact.Engine {
+	if a != nil && a.Rules != nil {
+		return a.Rules
+	}
+	return redact.DefaultEngine()
+}
+
+func (a *App) sourceRegistry() *source.Registry {
+	if a != nil && a.SourceRegistry != nil {
+		return a.SourceRegistry
+	}
+	return source.DefaultRegistry()
+}
+
+func (a *App) installID() string {
+	if a != nil && strings.TrimSpace(a.InstallID) != "" {
+		return strings.TrimSpace(a.InstallID)
+	}
+	if a != nil && a.Cfg != nil && a.Cfg.ConfigDir != "" {
+		if id, err := ensureInstallID(a.Cfg.ConfigDir); err == nil {
+			return id
+		}
+	}
+	return "local-install"
 }
 
 func (a *App) Close() error {
@@ -189,6 +231,9 @@ type PrepareOptions struct {
 	// MinUserMessages, when positive, skips title-model calls for sessions
 	// below the archive threshold (they would be skipped by the caller anyway).
 	MinUserMessages int
+	// ExcludeMessages drops an inherited prefix from an explicitly granted Fork.
+	// The excluded text is never redacted into output, hashed, titled or stored.
+	ExcludeMessages int
 }
 
 // Prepare reads a source session, redacts every message in memory and computes
@@ -201,13 +246,10 @@ func (a *App) Prepare(ref model.SessionRef) (*PreparedSession, error) {
 func (a *App) PrepareWithOptions(ref model.SessionRef, opts PrepareOptions) (*PreparedSession, error) {
 	var raw model.RawSession
 	var err error
-	switch ref.Agent {
-	case "pi":
-		raw, err = source.ParsePi(ref.SourcePath)
-	case "dsh":
-		raw, err = source.ParseDSH(ref.SourcePath)
-	default:
-		return nil, fmt.Errorf("unsupported agent %q", ref.Agent)
+	if adapter, ok := a.sourceRegistry().Adapter(ref.Agent); ok {
+		raw, err = adapter.ReadStable(ref)
+	} else {
+		return nil, fmt.Errorf("unsupported agent %q: no registered source adapter (read-only, skipped)", ref.Agent)
 	}
 	if err != nil {
 		return nil, err
@@ -221,6 +263,9 @@ func (a *App) PrepareWithOptions(ref model.SessionRef, opts PrepareOptions) (*Pr
 	}
 	if ref.Title == "" {
 		ref.Title = raw.Ref.Title
+	}
+	if ref.ParentSession == "" {
+		ref.ParentSession = raw.Ref.ParentSession
 	}
 	if ref.Agent == "dsh" {
 		// History/override commands reconstruct refs from the state DB, which
@@ -249,6 +294,21 @@ func (a *App) PrepareWithOptions(ref model.SessionRef, opts PrepareOptions) (*Pr
 			ref.DSHCompressed = true
 		}
 	}
+	exclude := opts.ExcludeMessages
+	if exclude < 0 {
+		exclude = 0
+	}
+	if exclude > len(raw.Messages) {
+		exclude = len(raw.Messages)
+	}
+	if exclude > 0 {
+		// Fork inherited prefix must not leak into a generated title.
+		ref.Title = ""
+	}
+	titleRaw := raw
+	if exclude > 0 {
+		titleRaw.Messages = raw.Messages[exclude:]
+	}
 	var existing *store.Session
 	if a.Store != nil {
 		existing, err = a.Store.GetSessionBySource(ref.Agent, ref.SourceID)
@@ -259,10 +319,11 @@ func (a *App) PrepareWithOptions(ref model.SessionRef, opts PrepareOptions) (*Pr
 			existing = nil
 		}
 	}
+	engine := a.rulesEngine()
 	counts := map[string]int{}
 	title := strings.TrimSpace(ref.Title)
 	if title != "" {
-		titleRes := redact.Text(title)
+		titleRes := engine.Text(title)
 		redact.MergeCounts(counts, titleRes.Counts)
 		title = strings.TrimSpace(titleRes.Text)
 	}
@@ -270,21 +331,21 @@ func (a *App) PrepareWithOptions(ref model.SessionRef, opts PrepareOptions) (*Pr
 	// offline previews stay deterministic and never pay for another model call.
 	if title == "" && existing != nil {
 		if existingTitle := strings.TrimSpace(existing.Title); existingTitle != "" {
-			titleRes := redact.Text(existingTitle)
+			titleRes := engine.Text(existingTitle)
 			redact.MergeCounts(counts, titleRes.Counts)
 			title = strings.TrimSpace(titleRes.Text)
 		}
 	}
 	if title == "" {
-		userMessages := firstUserMessagesForTitle(raw.Messages, titleUserMessageLimit)
+		userMessages := firstUserMessagesForTitleWithEngine(titleRaw.Messages, titleUserMessageLimit, engine)
 		canCallModel := opts.AllowTitleModel && a.Cfg.TitleModel.Enabled() && len(userMessages) > 0 &&
-			(opts.MinUserMessages <= 0 || countModelUserMessages(raw.Messages) >= opts.MinUserMessages)
+			(opts.MinUserMessages <= 0 || countModelUserMessages(titleRaw.Messages) >= opts.MinUserMessages)
 		if canCallModel {
 			generated, terr := a.generateSessionTitle(userMessages)
 			if terr != nil {
 				return nil, terr
 			}
-			titleRes := redact.Text(generated)
+			titleRes := engine.Text(generated)
 			redact.MergeCounts(counts, titleRes.Counts)
 			title = strings.TrimSpace(titleRes.Text)
 			if title == "" {
@@ -293,7 +354,7 @@ func (a *App) PrepareWithOptions(ref model.SessionRef, opts PrepareOptions) (*Pr
 		}
 	}
 	if title == "" {
-		title = fallbackTitleFromMessages(raw.Messages)
+		title = fallbackTitleFromMessagesWithEngine(titleRaw.Messages, engine)
 	}
 	ref.Title = title
 
@@ -373,6 +434,9 @@ func (a *App) PrepareWithOptions(ref model.SessionRef, opts PrepareOptions) (*Pr
 	hashField(h, created)
 	hashField(h, ref.Title)
 	for i, m := range raw.Messages {
+		if i < exclude {
+			continue
+		}
 		id := strings.TrimSpace(m.ID)
 		if id == "" {
 			id = fmt.Sprintf("msg-%d", i+1)
@@ -381,7 +445,7 @@ func (a *App) PrepareWithOptions(ref model.SessionRef, opts PrepareOptions) (*Pr
 		if seenIDs[id] > 1 {
 			id = fmt.Sprintf("%s-%d", id, seenIDs[id])
 		}
-		rr := redact.Text(m.Text)
+		rr := engine.Text(m.Text)
 		redact.MergeCounts(counts, rr.Counts)
 		anchor := ""
 		if reservedAnchor, ok := reserved[id]; ok && reservedOwner[reservedAnchor] == id && claimed[reservedAnchor] == "" {
@@ -397,7 +461,7 @@ func (a *App) PrepareWithOptions(ref model.SessionRef, opts PrepareOptions) (*Pr
 			Role:         m.Role,
 			Time:         m.Time,
 			RedactedText: rr.Text,
-			Digest:       digestText(rr.Text),
+			Digest:       render.RenderedTextDigest(rr.Text),
 			Anchor:       anchor,
 		}
 		ps.Messages = append(ps.Messages, pm)
@@ -410,8 +474,10 @@ func (a *App) PrepareWithOptions(ref model.SessionRef, opts PrepareOptions) (*Pr
 		hashField(h, mt)
 		hashField(h, pm.RedactedText)
 	}
-	if err := a.validateWithAgentDump(ref, raw); err != nil {
-		return nil, err
+	if ref.Agent == "pi" || ref.Agent == "dsh" {
+		if err := a.validateWithAgentDump(ref, raw); err != nil {
+			return nil, err
+		}
 	}
 	ps.SourceHash = hex.EncodeToString(h.Sum(nil))
 	return ps, nil
@@ -771,13 +837,23 @@ func (a *App) renderAndWriteSession(sess *store.Session, ps *PreparedSession) (*
 	if !ok {
 		return nil, fmt.Errorf("project %q is not configured", sess.Project)
 	}
-	msgs, _, decisions, err := a.effectiveMessagesFromPrepared(sess.ID, ps)
+	a.initSessionOwnership(sess, &ps.Ref)
+	if _, _, err := a.checkOwnershipForWrite(sess, sess.RawPath); err != nil {
+		return nil, err
+	}
+	msgs, overrides, decisions, err := a.effectiveMessagesFromPrepared(sess.ID, ps)
 	if err != nil {
 		return nil, err
 	}
 	matches := a.matchesFor(sess.ID, msgs, decisions)
+	block, err := a.buildManagementBlock(sess, ps, msgs, matches, overrides, decisions)
+	if err != nil {
+		return nil, err
+	}
+	ref := ps.Ref
+	ref.ParentSession = sess.ParentSession
 	content, err := render.RenderRawNote(render.RawNoteInput{
-		Ref:             ps.Ref,
+		Ref:             ref,
 		Project:         *project,
 		Messages:        msgs,
 		Matches:         matches,
@@ -785,6 +861,8 @@ func (a *App) renderAndWriteSession(sess *store.Session, ps *PreparedSession) (*
 		Location:        a.Loc,
 		RawSessionsDir:  a.Cfg.RawSessionsDir,
 		DeviceName:      a.Cfg.DeviceName,
+		ParentSession:   sess.ParentSession,
+		Management:      block,
 		RawNotePath:     sess.RawPath,
 	})
 	if err != nil {

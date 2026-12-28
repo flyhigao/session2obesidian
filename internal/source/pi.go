@@ -41,6 +41,7 @@ func ParsePi(path string) (model.RawSession, error) {
 		CreatedAt:     created,
 		Cwd:           cwd,
 		FormatVersion: version,
+		ParentSession: headerParentSession(header, "parentSession", "parent_session", "parentId"),
 	}
 
 	var entries []piEntry

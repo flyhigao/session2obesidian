@@ -19,7 +19,7 @@ import (
 	"github.com/flyhigao/session2obesidian/internal/store"
 )
 
-const version = "0.2.0-p1a"
+const version = "0.2.0-p1b"
 
 func main() {
 	os.Exit(run(os.Args[1:]))
@@ -54,6 +54,14 @@ func run(args []string) int {
 		code = cmdSchedule(rest)
 	case "activity":
 		code = cmdActivity(rest)
+	case "transfer":
+		code = cmdTransfer(rest)
+	case "rebuild":
+		code = cmdRebuild(rest)
+	case "fork":
+		code = cmdFork(rest)
+	case "rules":
+		code = cmdRules(rest)
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command %q\n\n", cmd)
 		printHelp()
@@ -76,6 +84,13 @@ Usage:
                [--config <path>] [--json]
   s2o activity confirm --session <id> [--reason text] [--config <path>] [--json]
   s2o activity allow-idle --session <id> --reason text [--config <path>] [--json]
+  s2o transfer --session <id> --to-device <id> --to-install <id> [--reason text] [--confirm]
+               [--old-device-offline --offline-ack-old] [--config <path>] [--json]
+  s2o rebuild [--preview] [--confirm] [--backup <path>] [--config <path>] [--json]
+  s2o fork list [--config <path>] [--json]
+  s2o fork grant --session <fork-source> --parent <session> --exclude <n> --reason text [--config <path>] [--json]
+  s2o fork revoke --session <fork-source> [--config <path>] [--json]
+  s2o rules check [--config <path>] [--json]
   s2o schedule status [--config <path>] [--json]
   s2o schedule enable [--apply] [--interval <minutes>] [--idle <minutes>] [--strict] [--config <path>] [--json]
   s2o schedule disable [--apply] [--config <path>] [--json]
@@ -104,6 +119,9 @@ init options:
 P0 manual scans auto-archive non-empty main sessions. P1 scheduled scans
 (--scheduled, normally run by the user-level timer) apply closed/idle gating.
 "schedule enable" and "schedule disable" are dry-run unless --apply is given.
+transfer/rebuild preview is read-only; rebuild --confirm backs up the database
+before replacing only derived index rows. fork grants are local-only explicit
+authorization and never recovered from note metadata. rules check is read-only.
 S2O never initializes/pushes remotes automatically and never runs git
 reset/rebase/force-push.
 `)
@@ -931,6 +949,301 @@ func cmdActivity(args []string) int {
 	}
 	if res.Allowed {
 		fmt.Printf("  idle_allowed=true reason=%s\n", res.Reason)
+	}
+	return 0
+}
+
+func cmdTransfer(args []string) int {
+	am, err := parseArgs(args, []string{"config", "session", "to-device", "to-install", "reason"}, []string{"json", "confirm", "old-device-offline", "offline-ack-old", "help"})
+	if err != nil {
+		return failf("%v", err)
+	}
+	if am.boolean("help") {
+		printHelp()
+		return 0
+	}
+	cfgPath, err := app.ConfigPath(am.get("config"))
+	if err != nil {
+		return failf("%v", err)
+	}
+	req := app.TransferRequest{
+		SessionKey:       am.get("session"),
+		ToDeviceID:       am.get("to-device"),
+		ToInstallID:      am.get("to-install"),
+		Reason:           am.get("reason"),
+		OldDeviceOffline: am.boolean("old-device-offline"),
+		OfflineAck:       am.boolean("offline-ack-old"),
+		Confirm:          am.boolean("confirm"),
+	}
+	a, err := app.Open(cfgPath)
+	if err != nil {
+		return failf("%v", err)
+	}
+	defer a.Close()
+	var pv *app.TransferPreview
+	var res *app.TransferResult
+	if req.Confirm {
+		res, err = a.Transfer(req)
+		if res != nil {
+			pv = res.Preview
+		}
+		if res != nil && err != nil && !res.Applied {
+			if am.boolean("json") {
+				emitJSON(res)
+			} else {
+				printTransferPreview(pv)
+			}
+		}
+	} else {
+		pv, err = a.TransferPreview(req)
+	}
+	if err != nil {
+		return failErr(err)
+	}
+	if am.boolean("json") {
+		if res != nil {
+			emitJSON(res)
+		} else {
+			emitJSON(pv)
+		}
+		return 0
+	}
+	if res != nil && res.Applied {
+		fmt.Printf("Transfer applied\n")
+		fmt.Printf("  transfer_id=%d session=%d->? raw_path=%s note_hash=%s\n", res.TransferID, pv.SessionID, pv.RawPath, res.NoteHash)
+		fmt.Printf("  owner=%s/%s epoch %d -> %d\n", pv.FromDeviceID, pv.FromInstallID, pv.FromEpoch, pv.ToEpoch)
+		fmt.Printf("  next: commit/push the updated note, then the target device pulls, scans and checks ownership epoch.\n")
+		return 0
+	}
+	fmt.Printf("Transfer preview (read-only; nothing written)\n")
+	printTransferPreview(pv)
+	if pv.Ready {
+		fmt.Printf("  ready=true; repeat with --confirm to apply the ownership handoff.\n")
+	}
+	return 0
+}
+
+func printTransferPreview(pv *app.TransferPreview) {
+	if pv == nil {
+		return
+	}
+	fmt.Printf("  session=%d %s/%s raw_path=%s\n", pv.SessionID, pv.Agent, pv.SourceID, pv.RawPath)
+	fmt.Printf("  owner=%s/%s epoch=%d -> %s/%s epoch=%d\n", pv.FromDeviceID, pv.FromInstallID, pv.FromEpoch, pv.ToDeviceID, pv.ToInstallID, pv.ToEpoch)
+	for _, c := range pv.Checks {
+		fmt.Printf("  check: %s\n", c)
+	}
+	for _, w := range pv.Warnings {
+		fmt.Printf("  warning: %s\n", w)
+	}
+	for _, b := range pv.Blockers {
+		fmt.Printf("  blocker: %s\n", b)
+	}
+}
+
+func cmdRebuild(args []string) int {
+	am, err := parseArgs(args, []string{"config", "backup"}, []string{"json", "preview", "confirm", "help"})
+	if err != nil {
+		return failf("%v", err)
+	}
+	if am.boolean("help") {
+		printHelp()
+		return 0
+	}
+	cfgPath, err := app.ConfigPath(am.get("config"))
+	if err != nil {
+		return failf("%v", err)
+	}
+	confirm := am.boolean("confirm") && !am.boolean("preview")
+	var a *app.App
+	if confirm {
+		a, err = app.Open(cfgPath)
+	} else {
+		a, err = app.OpenReadOnly(cfgPath)
+	}
+	if err != nil {
+		return failf("%v", err)
+	}
+	defer a.Close()
+	pv, err := a.Rebuild(confirm, am.get("backup"))
+	if err != nil {
+		return failErr(err)
+	}
+	if am.boolean("json") {
+		emitJSON(pv)
+		return 0
+	}
+	label := "Rebuild preview (read-only; nothing written)"
+	if !pv.Preview {
+		label = "Rebuild applied (notes unchanged; backup retained)"
+	}
+	fmt.Printf("%s\n", label)
+	fmt.Printf("  raw_dir=%s scanned=%d valid=%d reconciled=%d\n", pv.RawDir, pv.NotesScanned, pv.ValidNotes, pv.Reconciled)
+	fmt.Printf("  sessions existing=%d new=%d changed=%d removed=%d managed_files=%d\n", pv.ExistingSessions, pv.NewSessions, pv.ChangedSessions, pv.RemovedSessions, pv.ManagedFiles)
+	if pv.BackupPath != "" {
+		fmt.Printf("  backup=%s\n", pv.BackupPath)
+	}
+	if len(pv.Withheld) > 0 {
+		fmt.Printf("  withheld=%d: %s\n", len(pv.Withheld), strings.Join(pv.Withheld, ", "))
+	}
+	if len(pv.Issues) > 0 {
+		fmt.Printf("  issues (%d):\n", len(pv.Issues))
+		for _, is := range pv.Issues {
+			fmt.Printf("    - %s\n", is)
+		}
+	}
+	if pv.Preview {
+		fmt.Printf("Preview only; repeat with --confirm to back up the database and replace derived index rows.\n")
+	}
+	return 0
+}
+
+func cmdFork(args []string) int {
+	if len(args) == 0 {
+		return failf("usage: s2o fork list|grant|revoke [options]")
+	}
+	sub := args[0]
+	if sub == "help" || sub == "--help" || sub == "-h" {
+		printHelp()
+		return 0
+	}
+	if sub != "list" && sub != "grant" && sub != "revoke" {
+		return failf("unknown fork subcommand %q (want list, grant or revoke)", sub)
+	}
+	var am *argMap
+	var err error
+	switch sub {
+	case "list":
+		am, err = nestedFlags(args[1:], []string{"config"}, []string{"json", "help"})
+	case "grant":
+		am, err = nestedFlags(args[1:], []string{"config", "session", "parent", "exclude", "reason"}, []string{"json", "help"})
+	case "revoke":
+		am, err = nestedFlags(args[1:], []string{"config", "session"}, []string{"json", "help"})
+	}
+	if err != nil {
+		return failf("%v", err)
+	}
+	if am.boolean("help") {
+		printHelp()
+		return 0
+	}
+	cfgPath, err := app.ConfigPath(am.get("config"))
+	if err != nil {
+		return failf("%v", err)
+	}
+	if sub == "list" {
+		a, err := app.OpenReadOnly(cfgPath)
+		if err != nil {
+			return failf("%v", err)
+		}
+		defer a.Close()
+		list, err := a.ListForks()
+		if err != nil {
+			return failErr(err)
+		}
+		if am.boolean("json") {
+			emitJSON(list)
+			return 0
+		}
+		if len(list) == 0 {
+			fmt.Printf("No fork sources found.\n")
+			return 0
+		}
+		fmt.Printf("Fork sources (%d)\n", len(list))
+		for _, e := range list {
+			fmt.Printf("  - %s/%s parent=%s granted=%v exclude=%d prefix_matches=%v parent_ready=%v", e.Agent, e.SourceID, e.ParentSession, e.Granted, e.ExcludedCount, e.PrefixMatches, e.ParentReady)
+			if e.Issue != "" {
+				fmt.Printf(" issue=%s", e.Issue)
+			}
+			fmt.Println()
+		}
+		return 0
+	}
+	a, err := app.Open(cfgPath)
+	if err != nil {
+		return failf("%v", err)
+	}
+	defer a.Close()
+	if sub == "grant" {
+		exclude := 0
+		if v := strings.TrimSpace(am.get("exclude")); v != "" {
+			exclude, err = strconv.Atoi(v)
+			if err != nil || exclude < 0 {
+				return failf("--exclude must be a non-negative integer")
+			}
+		}
+		res, err := a.GrantFork(am.get("session"), am.get("parent"), exclude, am.get("reason"))
+		if err != nil {
+			return failErr(err)
+		}
+		if am.boolean("json") {
+			emitJSON(res)
+			return 0
+		}
+		fmt.Printf("Fork grant saved\n")
+		fmt.Printf("  session=%s/%s parent=%s excluded=%d kept=%d total=%d\n", res.Grant.Agent, res.Grant.SourceID, res.Grant.ParentSession, res.Grant.ExcludedCount, res.KeptMessages, res.TotalMessages)
+		fmt.Printf("  parent_note=%s prefix_digest=%s\n", res.ParentNote, res.Grant.PrefixDigest)
+		return 0
+	}
+	agent, sourceID, err := a.RevokeFork(am.get("session"))
+	if err != nil {
+		return failErr(err)
+	}
+	if am.boolean("json") {
+		emitJSON(map[string]any{"revoked": true, "agent": agent, "source_id": sourceID})
+		return 0
+	}
+	fmt.Printf("Fork grant revoked: %s/%s\n", agent, sourceID)
+	return 0
+}
+
+func cmdRules(args []string) int {
+	if len(args) == 0 {
+		return failf("usage: s2o rules check [--config <path>] [--json]")
+	}
+	sub := args[0]
+	if sub == "help" || sub == "--help" || sub == "-h" {
+		printHelp()
+		return 0
+	}
+	if sub != "check" {
+		return failf("unknown rules subcommand %q (want check)", sub)
+	}
+	am, err := nestedFlags(args[1:], []string{"config"}, []string{"json", "help"})
+	if err != nil {
+		return failf("%v", err)
+	}
+	if am.boolean("help") {
+		printHelp()
+		return 0
+	}
+	cfgPath, err := app.ConfigPath(am.get("config"))
+	if err != nil {
+		return failf("%v", err)
+	}
+	a, err := app.OpenReadOnly(cfgPath)
+	if err != nil {
+		return failf("%v", err)
+	}
+	defer a.Close()
+	rep, err := a.CheckRules()
+	if err != nil {
+		return failErr(err)
+	}
+	if am.boolean("json") {
+		emitJSON(rep)
+		return 0
+	}
+	fmt.Printf("Redaction rules check (read-only; no source/note/model writes)\n")
+	fmt.Printf("  version=%s hash=%s rule_ids=%s\n", rep.CurrentVersion, rep.CurrentHash, strings.Join(rep.RuleIDs, ","))
+	fmt.Printf("  scanned=%d changed=%d hits=%d retained=%d\n", rep.Scanned, rep.Changed, rep.Hits, rep.Retained)
+	for _, it := range rep.Items {
+		fmt.Printf("  - %s/%s raw_path=%s old_version=%s rules_changed=%v hit=%v changed_messages=%d\n", it.Agent, it.SourceID, it.RawPath, it.OldVersion, it.RulesChanged, it.Hit, it.ChangedMsgs)
+	}
+	for _, iss := range rep.Issues {
+		fmt.Printf("  issue: %s\n", iss)
+	}
+	if rep.Hits > 0 {
+		fmt.Printf("Review and rotate exposed credentials before publishing; affected existing notes are retained and updates blocked until reviewed.\n")
 	}
 	return 0
 }

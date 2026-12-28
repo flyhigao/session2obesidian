@@ -12,7 +12,6 @@ import (
 
 	"github.com/flyhigao/session2obesidian/internal/config"
 	"github.com/flyhigao/session2obesidian/internal/model"
-	"github.com/flyhigao/session2obesidian/internal/source"
 	"github.com/flyhigao/session2obesidian/internal/store"
 )
 
@@ -392,11 +391,7 @@ func (a *App) resolveActivitySource(key string) (model.SessionRef, error) {
 	if err != nil {
 		return model.SessionRef{}, err
 	}
-	inv := source.ScanInventoryWithOptions(source.ScanOptions{
-		PiRoot:        a.Cfg.Sources.PiRoot,
-		DshHomes:      a.Cfg.Sources.DshRoots(),
-		ExcludedPaths: excluded,
-	})
+	inv := a.inventory(excluded)
 	mainRefs := make([]model.SessionRef, 0, len(inv.All()))
 	for _, ref := range inv.All() {
 		if ref.SourceKind == model.KindMain {

@@ -41,6 +41,7 @@ func ParseDSH(path string) (model.RawSession, error) {
 		Cwd:           cwd,
 		FormatVersion: version,
 		DSHCompressed: compressed,
+		ParentSession: headerParentSession(header, "parentSession", "parent_session"),
 	}
 	title := ""
 	for _, event := range records[1:] {

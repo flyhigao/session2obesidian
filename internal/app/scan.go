@@ -9,7 +9,6 @@ import (
 
 	"github.com/flyhigao/session2obesidian/internal/model"
 	"github.com/flyhigao/session2obesidian/internal/render"
-	"github.com/flyhigao/session2obesidian/internal/source"
 	"github.com/flyhigao/session2obesidian/internal/store"
 )
 
@@ -42,6 +41,8 @@ type ScanResult struct {
 	WaitingActivity     int            `json:"waiting_activity,omitempty"`
 	WaitingStrict       int            `json:"waiting_strict,omitempty"`
 	ActivityReview      int            `json:"activity_review,omitempty"`
+	RulesHits           int            `json:"rules_hits,omitempty"`
+	RulesRetained       int            `json:"rules_retained,omitempty"`
 }
 
 // ScanOptions controls optional scan modes. P0 callers use the zero value
@@ -243,11 +244,7 @@ func (a *App) ScanWithOptions(preview bool, opts ScanOptions) (*ScanResult, erro
 			return nil, err
 		}
 	}
-	inv := source.ScanInventoryWithOptions(source.ScanOptions{
-		PiRoot:        a.Cfg.Sources.PiRoot,
-		DshHomes:      a.Cfg.Sources.DshRoots(),
-		ExcludedPaths: excluded,
-	})
+	inv := a.inventory(excluded)
 	res := &ScanResult{
 		Preview:        preview,
 		Scanned:        len(inv.All()),
@@ -284,8 +281,51 @@ func (a *App) ScanWithOptions(preview bool, opts ScanOptions) (*ScanResult, erro
 	for _, group := range duplicates {
 		dupByKey[group.Key] = group
 	}
+	// Fork sources are excluded unless an explicit local grant exists. Grants
+	// are validated against the parent index and the pinned inherited prefix
+	// before a fork enters the same archive pipeline.
+	forkByKey := map[string]model.SessionRef{}
+	var forkOrder []string
+	for _, ref := range inv.All() {
+		if ref.SourceKind != model.KindFork {
+			continue
+		}
+		k := sourceKey(ref.Agent, ref.SourceID)
+		prev, ok := forkByKey[k]
+		if !ok {
+			forkOrder = append(forkOrder, k)
+			forkByKey[k] = ref
+			continue
+		}
+		if ref.UpdatedAt.After(prev.UpdatedAt) || (ref.UpdatedAt.Equal(prev.UpdatedAt) && ref.FormatVersion > prev.FormatVersion) {
+			forkByKey[k] = ref
+		}
+	}
+	forkGrants := map[string]*store.ForkGrant{}
+	authorizedForks := []model.SessionRef{}
+	for _, k := range forkOrder {
+		ref := forkByKey[k]
+		if dup, ok := dupByKey[k]; ok {
+			ref = dup.Winner
+		}
+		g, gerr := a.forkGrantForScan(ref)
+		if gerr != nil {
+			if errors.Is(gerr, store.ErrNotFound) {
+				res.addIssue(ref.Agent, ref.SourceID, ref.SourcePath, "fork skipped: no explicit local fork grant")
+			} else {
+				res.addIssue(ref.Agent, ref.SourceID, ref.SourcePath, "fork skipped: "+gerr.Error())
+			}
+			continue
+		}
+		forkGrants[k] = g
+		authorizedForks = append(authorizedForks, ref)
+		if res.SkippedKinds[string(model.KindFork)] > 0 {
+			res.SkippedKinds[string(model.KindFork)]--
+		}
+	}
+	workRefs := append(append([]model.SessionRef(nil), uniqueMain...), authorizedForks...)
 	mainKeys := map[string]bool{}
-	for _, ref := range uniqueMain {
+	for _, ref := range workRefs {
 		mainKeys[sourceKey(ref.Agent, ref.SourceID)] = true
 	}
 	res.Main = len(uniqueMain)
@@ -324,17 +364,26 @@ func (a *App) ScanWithOptions(preview bool, opts ScanOptions) (*ScanResult, erro
 		}
 	}
 
-	for _, ref := range uniqueMain {
+	for _, ref := range workRefs {
+		forkGrant := forkGrants[sourceKey(ref.Agent, ref.SourceID)]
+		forkExclude := 0
+		if forkGrant != nil {
+			forkExclude = forkGrant.ExcludedCount
+		}
 		// Scheduled scans defer any title model call until activity gating says
 		// this snapshot is actually eligible, so active sessions cost no model
 		// calls and cannot consume a pending snapshot's generation quota.
 		ps, err := a.PrepareWithOptions(ref, PrepareOptions{
 			AllowTitleModel: !preview && !scheduled,
 			MinUserMessages: MinimumUserMessages,
+			ExcludeMessages: forkExclude,
 		})
 		if err != nil {
 			res.addIssue(ref.Agent, ref.SourceID, ref.SourcePath, "parse/redact failed: "+err.Error())
 			continue
+		}
+		if forkGrant != nil {
+			ps.Ref.ParentSession = forkGrant.ParentSession
 		}
 		if len(ps.Messages) == 0 {
 			res.SkippedEmpty++
@@ -409,6 +458,7 @@ func (a *App) ScanWithOptions(preview bool, opts ScanOptions) (*ScanResult, erro
 				withTitle, terr := a.PrepareWithOptions(ref, PrepareOptions{
 					AllowTitleModel: true,
 					MinUserMessages: MinimumUserMessages,
+					ExcludeMessages: forkExclude,
 				})
 				if terr != nil {
 					res.addIssue(ref.Agent, ref.SourceID, ref.SourcePath, "prepare title failed: "+terr.Error())
@@ -420,6 +470,17 @@ func (a *App) ScanWithOptions(preview bool, opts ScanOptions) (*ScanResult, erro
 		oldRawPath := ""
 		if existing != nil {
 			oldRawPath = existing.RawPath
+		}
+		// A changed redaction rules hash requires a read-only rescan first.
+		// If the new rules would alter already published content, retain the
+		// old note and block updates until the user reviews/rotates secrets.
+		if existing != nil && existing.RulesHash != "" && existing.RulesHash != a.rulesHash() {
+			if a.rulesChangeHits(existing, ps) {
+				res.RulesHits++
+				res.RulesRetained++
+				res.addIssue(ref.Agent, ref.SourceID, ref.SourcePath, "redaction rules changed: existing note retained for review; rotate exposed credentials before publishing")
+				continue
+			}
 		}
 		rawPath := oldRawPath
 		pathReassigned := false
@@ -442,15 +503,25 @@ func (a *App) ScanWithOptions(preview bool, opts ScanOptions) (*ScanResult, erro
 				existing.RawPath = rawPath
 			}
 		}
+		legacyNote := false
+		if existing != nil {
+			a.initSessionOwnership(existing, &ps.Ref)
+			_, legacyNote, _ = a.checkOwnershipForWrite(existing, rawPath)
+		}
 		if preview {
 			if cerr := a.checkNoteWritable(rawPath); cerr != nil {
 				res.Conflicts++
 				res.addIssue(ref.Agent, ref.SourceID, ref.SourcePath, "would conflict: "+cerr.Error())
 				continue
 			}
+			if _, _, oerr := a.checkOwnershipForWrite(existing, rawPath); existing != nil && oerr != nil {
+				res.Conflicts++
+				res.addIssue(ref.Agent, ref.SourceID, ref.SourcePath, "would conflict: "+oerr.Error())
+				continue
+			}
 			if existing == nil || oldRawPath == "" || existing.Status == store.StatusPendingHistory {
 				res.Archived++
-			} else if pathReassigned || ps.SourceHash != existing.SourceHash || existing.Project != projectName {
+			} else if pathReassigned || ps.SourceHash != existing.SourceHash || existing.Project != projectName || legacyNote || existing.RulesHash != a.rulesHash() {
 				res.Updated++
 			} else {
 				res.Unchanged++
@@ -476,6 +547,7 @@ func (a *App) ScanWithOptions(preview bool, opts ScanOptions) (*ScanResult, erro
 				SourceHash: ps.SourceHash,
 				BaselineAt: baselineAt,
 			}
+			a.initSessionOwnership(&sess, &ps.Ref)
 			id, err := a.Store.InsertSession(sess)
 			if err != nil {
 				return nil, fmt.Errorf("insert session %s/%s: %w", ref.Agent, ref.SourceID, err)
@@ -502,6 +574,14 @@ func (a *App) ScanWithOptions(preview bool, opts ScanOptions) (*ScanResult, erro
 
 		// Existing session: compute metadata changes before persisting so a
 		// conflict leaves the old state intact and retries on the next scan.
+		a.initSessionOwnership(existing, &ps.Ref)
+		if _, legacy, oerr := a.checkOwnershipForWrite(existing, existing.RawPath); oerr != nil {
+			res.Conflicts++
+			res.addIssue(ref.Agent, ref.SourceID, ref.SourcePath, oerr.Error())
+			continue
+		} else if legacy {
+			legacyNote = true
+		}
 		oldProject := existing.Project
 		projectChanged := oldProject != projectName
 		sourceChanged := ps.SourceHash != existing.SourceHash
@@ -516,8 +596,10 @@ func (a *App) ScanWithOptions(preview bool, opts ScanOptions) (*ScanResult, erro
 			existing.Title = ps.Title
 			existing.Project = projectName
 			existing.StartedAt = newStarted
+			existing.RulesVersion = a.rulesVersion()
+			existing.RulesHash = a.rulesHash()
 		}
-		if !wasPending && !sourceChanged && !projectChanged && !pathReassigned {
+		if !wasPending && !sourceChanged && !projectChanged && !pathReassigned && !legacyNote && existing.RulesHash == a.rulesHash() {
 			if cerr := a.checkNoteWritable(existing.RawPath); cerr != nil {
 				res.Conflicts++
 				res.addIssue(ref.Agent, ref.SourceID, ref.SourcePath, cerr.Error())

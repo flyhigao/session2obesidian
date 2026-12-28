@@ -10,6 +10,15 @@ import (
 	"github.com/flyhigao/session2obesidian/internal/model"
 )
 
+func headerParentSession(header map[string]any, keys ...string) string {
+	for _, k := range keys {
+		if s := strings.TrimSpace(asString(header[k])); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
 func classifyPiHeader(header map[string]any) model.SessionKind {
 	for _, k := range []string{"parentSession", "parent_session", "parentId"} {
 		if s := asString(header[k]); strings.TrimSpace(s) != "" {
@@ -123,6 +132,7 @@ func scanPiInventory(root string, excluded map[string]bool) ([]model.SessionRef,
 			UpdatedAt:     updatedAt,
 			Cwd:           filepath.Clean(cwd),
 			FormatVersion: version,
+			ParentSession: headerParentSession(header, "parentSession", "parent_session", "parentId"),
 			HasParent:     classifyPiHeader(header) == model.KindFork,
 		})
 		return nil
@@ -232,6 +242,7 @@ func scanDSHInventory(dshHome string, excluded map[string]bool) ([]model.Session
 				FormatVersion: version,
 				DSHRelPath:    filepath.ToSlash(rel),
 				DSHCompressed: compressed,
+				ParentSession: headerParentSession(header, "parentSession", "parent_session"),
 				HasParent:     classifyDSHHeader(header) == model.KindFork,
 			})
 		}
@@ -268,13 +279,23 @@ func ScanInventory(piRoot, dshHome string) *model.Inventory {
 	})
 }
 
+type ExtraRoot struct {
+	Agent string
+	Root  string
+}
+
 type ScanOptions struct {
 	PiRoot        string
 	DshHomes      []string
+	ExtraRoots    []ExtraRoot
 	ExcludedPaths map[string]bool
 }
 
 func ScanInventoryWithOptions(opts ScanOptions) *model.Inventory {
+	return DefaultRegistry().DiscoverInventory(opts)
+}
+
+func scanInventoryLegacy(opts ScanOptions) *model.Inventory {
 	if len(opts.DshHomes) == 0 {
 		opts.DshHomes = []string{""}
 	}

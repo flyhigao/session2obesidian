@@ -20,15 +20,22 @@ const (
 // messages after redaction. These are the only conversation fragments sent to
 // the title model.
 func firstUserMessagesForTitle(messages []model.Message, limit int) []string {
+	return firstUserMessagesForTitleWithEngine(messages, limit, redact.DefaultEngine())
+}
+
+func firstUserMessagesForTitleWithEngine(messages []model.Message, limit int, engine *redact.Engine) []string {
 	if limit <= 0 {
 		limit = titleUserMessageLimit
+	}
+	if engine == nil {
+		engine = redact.DefaultEngine()
 	}
 	out := make([]string, 0, limit)
 	for _, m := range messages {
 		if !strings.EqualFold(strings.TrimSpace(m.Role), "user") {
 			continue
 		}
-		text := strings.TrimSpace(redact.Text(m.Text).Text)
+		text := strings.TrimSpace(engine.Text(m.Text).Text)
 		if text == "" {
 			continue
 		}
@@ -62,11 +69,18 @@ func (a *App) generateSessionTitle(userMessages []string) (string, error) {
 // after redaction. Lines are joined into one line for use in note headings and
 // path slugs.
 func fallbackTitleFromMessages(messages []model.Message) string {
+	return fallbackTitleFromMessagesWithEngine(messages, redact.DefaultEngine())
+}
+
+func fallbackTitleFromMessagesWithEngine(messages []model.Message, engine *redact.Engine) string {
+	if engine == nil {
+		engine = redact.DefaultEngine()
+	}
 	for _, m := range messages {
 		if !strings.EqualFold(strings.TrimSpace(m.Role), "user") {
 			continue
 		}
-		redacted := redact.Text(m.Text).Text
+		redacted := engine.Text(m.Text).Text
 		if title := titleFromUserText(redacted); title != "" {
 			return title
 		}

@@ -262,11 +262,15 @@ func Init(opts InitOptions) (*InitResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	inv := source.ScanInventoryWithOptions(source.ScanOptions{
-		PiRoot:        cfg.Sources.PiRoot,
-		DshHomes:      cfg.Sources.DshRoots(),
-		ExcludedPaths: excluded,
-	})
+	engine, err := redact.LoadEngine(cfg.RedactRulesPath)
+	if err != nil {
+		return nil, fmt.Errorf("load redaction rules: %w", err)
+	}
+	installID, err := ensureInstallID(cfg.ConfigDir)
+	if err != nil {
+		return nil, fmt.Errorf("initialize install id: %w", err)
+	}
+	inv := source.DefaultRegistry().DiscoverInventory(scanOptionsForConfig(cfg, excluded))
 	kindCounts := map[string]int{}
 	for k, v := range model.CountKinds(inv.All()) {
 		kindCounts[string(k)] = v
@@ -296,13 +300,10 @@ func Init(opts InitOptions) (*InitResult, error) {
 	for _, ref := range uniqueMain {
 		var raw model.RawSession
 		var perr error
-		switch ref.Agent {
-		case "pi":
-			raw, perr = source.ParsePi(ref.SourcePath)
-		case "dsh":
-			raw, perr = source.ParseDSH(ref.SourcePath)
-		default:
-			perr = fmt.Errorf("unsupported agent %q", ref.Agent)
+		if adapter, ok := source.DefaultRegistry().Adapter(ref.Agent); ok {
+			raw, perr = adapter.ReadStable(ref)
+		} else {
+			perr = fmt.Errorf("unsupported source adapter %q (not verified; skipped read-only)", ref.Agent)
 		}
 		if perr != nil {
 			res.Issues = append(res.Issues, model.Issue{Agent: ref.Agent, Path: ref.SourcePath, Error: "parse failed during baseline: " + perr.Error()})
@@ -342,22 +343,30 @@ func Init(opts InitOptions) (*InitResult, error) {
 			})
 			continue
 		}
-		title := strings.TrimSpace(redact.Text(ref.Title).Text)
+		title := strings.TrimSpace(engine.Text(ref.Title).Text)
 		if existing, err := st.GetSessionBySource(ref.Agent, ref.SourceID); err == nil && existing != nil {
 			continue
 		} else if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return nil, err
 		}
 		sess := store.Session{
-			Agent:      ref.Agent,
-			SourceID:   ref.SourceID,
-			SourcePath: ref.SourcePath,
-			SourceKind: string(ref.SourceKind),
-			Project:    projectName,
-			Title:      title,
-			StartedAt:  formatSessionTime(ref.CreatedAt),
-			Status:     store.StatusPendingHistory,
-			BaselineAt: baselineStr,
+			Agent:          ref.Agent,
+			SourceID:       ref.SourceID,
+			SourcePath:     ref.SourcePath,
+			SourceKind:     string(ref.SourceKind),
+			Project:        projectName,
+			Title:          title,
+			StartedAt:      formatSessionTime(ref.CreatedAt),
+			Status:         store.StatusPendingHistory,
+			BaselineAt:     baselineStr,
+			OriginDeviceID: cfg.DeviceID,
+			OwnerDeviceID:  cfg.DeviceID,
+			OwnerInstallID: installID,
+			OwnerEpoch:     1,
+			Timezone:       cfg.Timezone,
+			ParentSession:  ref.ParentSession,
+			RulesVersion:   engine.Version(),
+			RulesHash:      engine.Hash(),
 		}
 		if _, err := st.InsertSession(sess); err != nil {
 			return nil, fmt.Errorf("insert baseline session %s/%s: %w", ref.Agent, ref.SourceID, err)
