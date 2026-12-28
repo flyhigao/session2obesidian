@@ -36,17 +36,20 @@ type RawNoteInput struct {
 }
 
 type frontmatter struct {
-	Type          string   `yaml:"type"`
-	Agent         string   `yaml:"agent"`
-	SessionID     string   `yaml:"session_id"`
-	Project       string   `yaml:"project"`
-	Date          string   `yaml:"date"`
-	StartedAt     string   `yaml:"started_at"`
-	EndedAt       string   `yaml:"ended_at,omitempty"`
-	SourcePath    string   `yaml:"source_path"`
-	ParentSession string   `yaml:"parent_session,omitempty"`
-	Tags          []string `yaml:"tags"`
-	S2OSchema     int      `yaml:"s2o_schema"`
+	Type          string         `yaml:"type"`
+	Agent         string         `yaml:"agent"`
+	SessionID     string         `yaml:"session_id"`
+	Project       string         `yaml:"project"`
+	TechStack     []string       `yaml:"tech_stack,omitempty"`
+	Topics        []string       `yaml:"topics,omitempty"`
+	Date          string         `yaml:"date"`
+	StartedAt     string         `yaml:"started_at"`
+	EndedAt       string         `yaml:"ended_at,omitempty"`
+	SourcePath    string         `yaml:"source_path"`
+	ParentSession string         `yaml:"parent_session,omitempty"`
+	Tags          []string       `yaml:"tags"`
+	S2OSchema     int            `yaml:"s2o_schema"`
+	Extra         map[string]any `yaml:",inline,omitempty"`
 }
 
 func frontmatterBlock(v any) (string, error) {
@@ -329,15 +332,41 @@ func RenderRawNote(in RawNoteInput) (string, error) {
 		title = fmt.Sprintf("%s 会话 %s", in.Ref.Agent, started.In(loc).Format("2006-01-02 15:04"))
 	}
 	tags := make([]string, 0, len(in.Matches))
+	techStack := make([]string, 0, len(in.Matches))
+	topics := make([]string, 0, len(in.Matches))
+	seenTech := map[string]bool{}
+	seenTopic := map[string]bool{}
 	for _, m := range in.Matches {
 		tags = append(tags, m.Concept.Tag)
+		if strings.TrimSpace(m.Concept.Target) == "" {
+			continue
+		}
+		link := "[[" + trimMD(strings.TrimSpace(m.Concept.Target)) + "]]"
+		switch m.Concept.Category {
+		case "technology":
+			if !seenTech[link] {
+				seenTech[link] = true
+				techStack = append(techStack, link)
+			}
+		case "topic":
+			if !seenTopic[link] {
+				seenTopic[link] = true
+				topics = append(topics, link)
+			}
+		}
+	}
+	projectLink := ""
+	if in.Project.Name != "" {
+		projectLink = "[[" + trimMD(ProjectNoteRelPath(in.Project)) + "]]"
 	}
 
 	fm := frontmatter{
 		Type:          "session",
 		Agent:         in.Ref.Agent,
 		SessionID:     in.Ref.SourceID,
-		Project:       in.Project.Name,
+		Project:       projectLink,
+		TechStack:     techStack,
+		Topics:        topics,
 		Date:          localDate(started, loc),
 		StartedAt:     started.In(loc).Format(time.RFC3339),
 		EndedAt:       ended.In(loc).Format(time.RFC3339),
@@ -345,6 +374,46 @@ func RenderRawNote(in RawNoteInput) (string, error) {
 		ParentSession: strings.TrimSpace(in.ParentSession),
 		Tags:          tags,
 		S2OSchema:     SchemaVersion,
+	}
+	if in.Management != nil && len(in.Management.Relations) > 0 {
+		values := map[string][]string{}
+		seen := map[string]map[string]bool{}
+		var order []string
+		for _, rel := range in.Management.Relations {
+			projection := strings.TrimSpace(rel.Projection)
+			if projection == "" {
+				continue
+			}
+			value := ""
+			if target := strings.TrimSpace(rel.Target); target != "" {
+				value = "[[" + trimMD(target) + "]]"
+			} else {
+				value = strings.TrimSpace(rel.TargetConcept)
+			}
+			if value == "" {
+				continue
+			}
+			if _, ok := seen[projection]; !ok {
+				seen[projection] = map[string]bool{}
+				order = append(order, projection)
+			}
+			if seen[projection][value] {
+				continue
+			}
+			seen[projection][value] = true
+			values[projection] = append(values[projection], value)
+		}
+		if len(order) > 0 {
+			fm.Extra = map[string]any{}
+			for _, projection := range order {
+				vals := values[projection]
+				if len(vals) == 1 {
+					fm.Extra[projection] = vals[0]
+				} else {
+					fm.Extra[projection] = vals
+				}
+			}
+		}
 	}
 	head, err := frontmatterBlock(fm)
 	if err != nil {
@@ -391,6 +460,37 @@ func RenderRawNote(in RawNoteInput) (string, error) {
 						anchor = MessageAnchor(id)
 					}
 					refs = append(refs, wikilink(fmt.Sprintf("%s#^%s", rawPathNoExt, anchor), fmt.Sprintf("消息 %d", n)))
+				}
+			}
+			if len(refs) > 0 {
+				b.WriteString(" — 证据: " + strings.Join(refs, "、"))
+			}
+			b.WriteString("\n")
+		}
+	}
+	if in.Management != nil && len(in.Management.Relations) > 0 {
+		b.WriteString("\n## 知识关系\n\n")
+		for _, rel := range in.Management.Relations {
+			name := rel.Name
+			if name == "" {
+				name = rel.RelationID
+			}
+			b.WriteString(fmt.Sprintf("- %s: %s → %s", EscapeManagementMarker(name), EscapeManagementMarker(rel.SourceConcept), EscapeManagementMarker(rel.TargetConcept)))
+			if rel.Target != "" {
+				b.WriteString(" ([[" + trimMD(strings.TrimSpace(rel.Target)) + "]])")
+			}
+			var refs []string
+			for _, id := range rel.Evidence {
+				if n, ok := msgIndex[id]; ok {
+					anchor := anchorByID[id]
+					if anchor == "" {
+						anchor = MessageAnchor(id)
+					}
+					if rawPath := strings.TrimSpace(in.RawNotePath); rawPath != "" {
+						refs = append(refs, wikilink(fmt.Sprintf("%s#^%s", trimMD(rawPath), anchor), fmt.Sprintf("消息 %d", n)))
+					} else {
+						refs = append(refs, fmt.Sprintf("消息 %d", n))
+					}
 				}
 			}
 			if len(refs) > 0 {

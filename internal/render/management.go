@@ -54,6 +54,7 @@ type ManagementBlock struct {
 	SourceHash       string               `json:"source_hash,omitempty"`
 	Messages         []ManagementMessage  `json:"messages"`
 	Concepts         []ManagementConcept  `json:"concepts,omitempty"`
+	Relations        []ManagementRelation `json:"relations,omitempty"`
 	MessageOverrides []ManagementOverride `json:"message_overrides,omitempty"`
 	Managed          []ManagementMember   `json:"managed,omitempty"`
 	RegionDigest     string               `json:"region_digest"`
@@ -79,6 +80,16 @@ type ManagementConcept struct {
 	Manual    bool     `json:"manual,omitempty"`
 	Locked    bool     `json:"locked,omitempty"`
 	Reason    string   `json:"reason,omitempty"`
+}
+
+type ManagementRelation struct {
+	RelationID    string   `json:"relation_id"`
+	Name          string   `json:"name,omitempty"`
+	SourceConcept string   `json:"source_concept"`
+	TargetConcept string   `json:"target_concept"`
+	Target        string   `json:"target,omitempty"`
+	Projection    string   `json:"projection,omitempty"`
+	Evidence      []string `json:"evidence,omitempty"`
 }
 
 type ManagementOverride struct {
@@ -165,6 +176,11 @@ func validateManagementBlock(b *ManagementBlock, checkDigest bool) error {
 			return fmt.Errorf("%w: duplicate anchor %q", ErrManagementMalformed, m.Anchor)
 		}
 		anchors[m.Anchor] = true
+	}
+	for _, rel := range b.Relations {
+		if strings.TrimSpace(rel.RelationID) == "" || strings.TrimSpace(rel.SourceConcept) == "" || strings.TrimSpace(rel.TargetConcept) == "" {
+			return fmt.Errorf("%w: invalid relation entry", ErrManagementMalformed)
+		}
 	}
 	return nil
 }

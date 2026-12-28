@@ -188,3 +188,73 @@ func TestTitleModelResolveAPIKey(t *testing.T) {
 		t.Fatal("empty env key should fail")
 	}
 }
+
+func TestValidateGitRetryDefaultsAndBounds(t *testing.T) {
+	c := baseConfig(t)
+	if err := c.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	if c.Git.RetryLimit != 3 || c.Git.RetryBackoffSeconds != 1 {
+		t.Fatalf("defaults limit=%d backoff=%d", c.Git.RetryLimit, c.Git.RetryBackoffSeconds)
+	}
+	c = baseConfig(t)
+	c.Git.RetryLimit = 11
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "retry_limit") {
+		t.Fatalf("retry_limit=11 expected error, got %v", err)
+	}
+	c = baseConfig(t)
+	c.Git.RetryBackoffSeconds = 61
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "retry_backoff_seconds") {
+		t.Fatalf("retry_backoff=61 expected error, got %v", err)
+	}
+}
+
+func TestValidateEnhancementConfigAndResolveKey(t *testing.T) {
+	c := baseConfig(t)
+	if err := c.Validate(); err != nil {
+		t.Fatalf("disabled enhancement should validate: %v", err)
+	}
+	c = baseConfig(t)
+	c.Enhancement = EnhancementConfig{Enabled: true}
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "consent_generation") {
+		t.Fatalf("enabled without consent expected error, got %v", err)
+	}
+	c = baseConfig(t)
+	c.Enhancement = EnhancementConfig{
+		Enabled: true, ConsentGeneration: 1, BaseURL: "https://example.invalid/v1",
+		Model: "mock-model", APIKeyEnv: "S2O_TEST_ENHANCE_KEY", AutoAdopt: true,
+		AutoAdoptWhitelist: []string{" linux ", "linux", "", "git"},
+	}
+	if err := c.Validate(); err != nil {
+		t.Fatalf("valid enhancement: %v", err)
+	}
+	if c.Enhancement.Provider != "openai-compatible" || c.Enhancement.TimeoutSeconds != 30 ||
+		c.Enhancement.DailyBudget != 2 || c.Enhancement.InputRuneLimit != 8000 ||
+		c.Enhancement.PromptVersion != "v1" {
+		t.Fatalf("defaults not applied: %+v", c.Enhancement)
+	}
+	if got := c.Enhancement.AutoAdoptWhitelist; len(got) != 2 || got[0] != "linux" || got[1] != "git" {
+		t.Fatalf("whitelist=%v", got)
+	}
+	t.Setenv("S2O_TEST_ENHANCE_KEY", "secret-value")
+	key, err := c.Enhancement.ResolveAPIKey()
+	if err != nil || key != "secret-value" {
+		t.Fatalf("resolved key=%q err=%v", key, err)
+	}
+	c = baseConfig(t)
+	c.Enhancement = EnhancementConfig{
+		Enabled: true, ConsentGeneration: 1, BaseURL: "ftp://example.invalid",
+		Model: "mock-model", APIKey: "x",
+	}
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "base_url") {
+		t.Fatalf("non-http URL expected error, got %v", err)
+	}
+	c = baseConfig(t)
+	c.Enhancement = EnhancementConfig{
+		Enabled: true, ConsentGeneration: 1, BaseURL: "https://example.invalid",
+		Model: "mock-model", APIKey: "x", DailyBudget: -1,
+	}
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "daily_budget") {
+		t.Fatalf("negative budget expected error, got %v", err)
+	}
+}

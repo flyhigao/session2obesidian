@@ -126,6 +126,7 @@ type GitTxn struct {
 	Paths     []string
 	Message   string
 	Error     string
+	Attempts  int
 	CreatedAt string
 	UpdatedAt string
 }
@@ -369,7 +370,7 @@ func (s *Store) migrate() error {
 			return err
 		}
 	}
-	return nil
+	return s.migrateP1CD()
 }
 
 func (s *Store) ensureColumn(table, column, def string) error {

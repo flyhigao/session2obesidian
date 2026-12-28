@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -43,6 +44,7 @@ type ScanResult struct {
 	ActivityReview      int            `json:"activity_review,omitempty"`
 	RulesHits           int            `json:"rules_hits,omitempty"`
 	RulesRetained       int            `json:"rules_retained,omitempty"`
+	AutoPublish         *SyncResult    `json:"auto_publish,omitempty"`
 }
 
 // ScanOptions controls optional scan modes. P0 callers use the zero value
@@ -672,6 +674,18 @@ func (a *App) ScanWithOptions(preview bool, opts ScanOptions) (*ScanResult, erro
 			}
 			if changed {
 				res.ProjectNotesChanged = append(res.ProjectNotesChanged, rel)
+			}
+		}
+	}
+	if !preview && a.Cfg.Git.AutoPublish && a.Store != nil {
+		sr, serr := a.syncLocked(context.Background(), "auto_publish", "")
+		if sr != nil {
+			res.AutoPublish = sr
+		}
+		if serr != nil {
+			msg := "auto publish: " + serr.Error()
+			if !strings.Contains(serr.Error(), "no managed notes to sync") {
+				res.addIssue("", "", "", msg)
 			}
 		}
 	}

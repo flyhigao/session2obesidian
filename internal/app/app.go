@@ -832,7 +832,7 @@ type renderOutcome struct {
 	RelPath     string
 }
 
-func (a *App) renderAndWriteSession(sess *store.Session, ps *PreparedSession) (*renderOutcome, error) {
+func (a *App) renderSessionContent(sess *store.Session, ps *PreparedSession) (*renderOutcome, error) {
 	project, ok := a.projectByName(sess.Project)
 	if !ok {
 		return nil, fmt.Errorf("project %q is not configured", sess.Project)
@@ -846,6 +846,7 @@ func (a *App) renderAndWriteSession(sess *store.Session, ps *PreparedSession) (*
 		return nil, err
 	}
 	matches := a.matchesFor(sess.ID, msgs, decisions)
+	matches = a.applyApprovedSuggestions(sess, msgs, matches, decisions)
 	block, err := a.buildManagementBlock(sess, ps, msgs, matches, overrides, decisions)
 	if err != nil {
 		return nil, err
@@ -869,18 +870,26 @@ func (a *App) renderAndWriteSession(sess *store.Session, ps *PreparedSession) (*
 		return nil, err
 	}
 	contentHash := store.FileSHA256([]byte(content))
-	changed, werr := a.writeManaged(sess.RawPath, "raw", sess.ID, []byte(content))
-	if werr != nil {
-		return nil, werr
-	}
 	return &renderOutcome{
 		Content:     content,
 		ContentHash: contentHash,
 		Matches:     matches,
 		Messages:    msgs,
-		Changed:     changed,
 		RelPath:     sess.RawPath,
 	}, nil
+}
+
+func (a *App) renderAndWriteSession(sess *store.Session, ps *PreparedSession) (*renderOutcome, error) {
+	outcome, err := a.renderSessionContent(sess, ps)
+	if err != nil {
+		return nil, err
+	}
+	changed, werr := a.writeManaged(sess.RawPath, "raw", sess.ID, []byte(outcome.Content))
+	if werr != nil {
+		return nil, werr
+	}
+	outcome.Changed = changed
+	return outcome, nil
 }
 
 // RebuildProjectNote regenerates a project index note from stored managed sessions.

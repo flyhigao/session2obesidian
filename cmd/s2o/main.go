@@ -19,7 +19,7 @@ import (
 	"github.com/flyhigao/session2obesidian/internal/store"
 )
 
-const version = "0.2.0-p1b"
+const version = "0.4.0-p1"
 
 func main() {
 	os.Exit(run(os.Args[1:]))
@@ -62,6 +62,10 @@ func run(args []string) int {
 		code = cmdFork(rest)
 	case "rules":
 		code = cmdRules(rest)
+	case "enhance":
+		code = cmdEnhance(rest)
+	case "backfill":
+		code = cmdBackfill(rest)
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command %q\n\n", cmd)
 		printHelp()
@@ -91,6 +95,11 @@ Usage:
   s2o fork grant --session <fork-source> --parent <session> --exclude <n> --reason text [--config <path>] [--json]
   s2o fork revoke --session <fork-source> [--config <path>] [--json]
   s2o rules check [--config <path>] [--json]
+  s2o enhance run --session <id> [--config <path>] [--json]
+  s2o enhance list --session <id> [--config <path>] [--json]
+  s2o enhance approve --session <id> [--concept <id>] [--relation <id>] [--reason text] [--config <path>] [--json]
+  s2o enhance reject --session <id> [--concept <id>] [--relation <id>] [--reason text] [--config <path>] [--json]
+  s2o backfill [--preview] [--confirm] [--scope all|<session-id>] [--model] [--config <path>] [--json]
   s2o schedule status [--config <path>] [--json]
   s2o schedule enable [--apply] [--interval <minutes>] [--idle <minutes>] [--strict] [--config <path>] [--json]
   s2o schedule disable [--apply] [--config <path>] [--json]
@@ -122,8 +131,13 @@ P0 manual scans auto-archive non-empty main sessions. P1 scheduled scans
 transfer/rebuild preview is read-only; rebuild --confirm backs up the database
 before replacing only derived index rows. fork grants are local-only explicit
 authorization and never recovered from note metadata. rules check is read-only.
-S2O never initializes/pushes remotes automatically and never runs git
-reset/rebase/force-push.
+enhance requires explicit enhancement.enabled and consent_generation; model output is
+only a suggestion and must cite existing messages/concepts, never replaces local evidence.
+backfill preview is read-only; --confirm re-renders resumable runs under the current
+vocabulary (optionally --model within the daily budget).
+Git sync never initializes remotes, resets, or force-pushes. When git.auto_publish is true,
+non-preview scans also publish and retry pending transactions (including scans with no new
+sessions) using bounded fetch/rebase retries; --scheduled uses the same path after gating.
 `)
 }
 
@@ -721,6 +735,19 @@ func cmdStatus(args []string) int {
 			fmt.Printf("    - %s\n", c)
 		}
 	}
+	var enhKeys []string
+	for k := range res.EnhancementCounts {
+		enhKeys = append(enhKeys, k)
+	}
+	sort.Strings(enhKeys)
+	if len(enhKeys) > 0 {
+		fmt.Printf("  enhancement:")
+		for _, k := range enhKeys {
+			fmt.Printf(" %s=%d", k, res.EnhancementCounts[k])
+		}
+		fmt.Println()
+	}
+	fmt.Printf("  pending_git_txns=%d\n", res.PendingGitTxns)
 	if res.LatestGitTxn != nil {
 		t := res.LatestGitTxn
 		fmt.Printf("  latest git txn: id=%d kind=%s status=%s commit=%s message=%s\n", t.ID, t.Kind, t.Status, t.CommitID, t.Message)
@@ -1250,3 +1277,181 @@ func cmdRules(args []string) int {
 
 var _ = errors.New
 var _ = flag.ErrHelp
+
+func cmdEnhance(args []string) int {
+	if len(args) == 0 {
+		return failf("usage: s2o enhance run|list|approve|reject --session <id> [options]")
+	}
+	sub := args[0]
+	if sub == "help" || sub == "--help" || sub == "-h" {
+		printHelp()
+		return 0
+	}
+	switch sub {
+	case "run":
+		am, err := nestedFlags(args[1:], []string{"config", "session"}, []string{"json", "help"})
+		if err != nil {
+			return failf("%v", err)
+		}
+		if am.boolean("help") {
+			printHelp()
+			return 0
+		}
+		cfgPath, err := app.ConfigPath(am.get("config"))
+		if err != nil {
+			return failf("%v", err)
+		}
+		a, err := app.Open(cfgPath)
+		if err != nil {
+			return failf("%v", err)
+		}
+		defer a.Close()
+		sess, err := a.Store.ResolveSession(am.get("session"))
+		if err != nil {
+			return failErr(err)
+		}
+		res, err := a.EnhanceSession(context.Background(), sess.Agent, sess.SourceID)
+		if err != nil {
+			return failErr(err)
+		}
+		if am.boolean("json") {
+			emitJSON(res)
+			return 0
+		}
+		fmt.Printf("Enhancement complete: %s/%s\n", res.Agent, res.SourceID)
+		fmt.Printf("  request_key=%s cache_hit=%v model_call=%v auto_approved=%d suggestions=%d rejected=%d\n", res.RequestKey, res.CacheHit, res.ModelCall, res.AutoApproved, len(res.Suggestions), len(res.Rejected))
+		for _, s := range res.Suggestions {
+			if s.RelationID != "" {
+				fmt.Printf("  - relation %s %s -> %s target=%s status=%s confidence=%.2f evidence=%s\n", s.RelationID, s.ConceptID, s.Target, s.Target, s.Status, s.Confidence, strings.Join(s.Evidence, ","))
+			} else {
+				fmt.Printf("  - concept %s status=%s confidence=%.2f evidence=%s\n", s.ConceptID, s.Status, s.Confidence, strings.Join(s.Evidence, ","))
+			}
+		}
+		for _, r := range res.Rejected {
+			fmt.Printf("  - rejected concept=%s relation=%s reason=%s\n", r.ConceptID, r.RelationID, r.Reason)
+		}
+		return 0
+	case "list":
+		am, err := nestedFlags(args[1:], []string{"config", "session"}, []string{"json", "help"})
+		if err != nil {
+			return failf("%v", err)
+		}
+		if am.boolean("help") {
+			printHelp()
+			return 0
+		}
+		cfgPath, err := app.ConfigPath(am.get("config"))
+		if err != nil {
+			return failf("%v", err)
+		}
+		a, err := app.OpenReadOnly(cfgPath)
+		if err != nil {
+			return failf("%v", err)
+		}
+		defer a.Close()
+		sess, err := a.Store.ResolveSession(am.get("session"))
+		if err != nil {
+			return failErr(err)
+		}
+		items, err := a.Store.ListModelSuggestions(sess.Agent, sess.SourceID)
+		if err != nil {
+			return failErr(err)
+		}
+		if am.boolean("json") {
+			emitJSON(items)
+			return 0
+		}
+		fmt.Printf("Model suggestions for %s/%s (%d)\n", sess.Agent, sess.SourceID, len(items))
+		for _, s := range items {
+			fmt.Printf("  - concept=%s relation=%s target=%s status=%s confidence=%.2f evidence=%s reason=%s\n", s.ConceptID, s.RelationID, s.Target, s.Status, s.Confidence, strings.Join(s.Evidence, ","), s.Reason)
+		}
+		return 0
+	case "approve", "reject":
+		am, err := nestedFlags(args[1:], []string{"config", "session", "concept", "relation", "reason"}, []string{"json", "help"})
+		if err != nil {
+			return failf("%v", err)
+		}
+		if am.boolean("help") {
+			printHelp()
+			return 0
+		}
+		cfgPath, err := app.ConfigPath(am.get("config"))
+		if err != nil {
+			return failf("%v", err)
+		}
+		a, err := app.Open(cfgPath)
+		if err != nil {
+			return failf("%v", err)
+		}
+		defer a.Close()
+		sess, err := a.Store.ResolveSession(am.get("session"))
+		if err != nil {
+			return failErr(err)
+		}
+		concept := strings.TrimSpace(am.get("concept"))
+		relation := strings.TrimSpace(am.get("relation"))
+		status := "approved"
+		if sub == "reject" {
+			status = "rejected"
+		}
+		if err := a.DecideEnhancement(sess.Agent, sess.SourceID, concept, relation, status, am.get("reason")); err != nil {
+			return failErr(err)
+		}
+		if am.boolean("json") {
+			emitJSON(map[string]any{"agent": sess.Agent, "source_id": sess.SourceID, "concept_id": concept, "relation_id": relation, "status": status})
+			return 0
+		}
+		fmt.Printf("Suggestion %s: %s/%s concept=%s relation=%s\n", status, sess.Agent, sess.SourceID, concept, relation)
+		return 0
+	default:
+		return failf("unknown enhance subcommand %q (want run, list, approve, reject)", sub)
+	}
+}
+
+func cmdBackfill(args []string) int {
+	am, err := parseArgs(args, []string{"config", "scope"}, []string{"json", "help", "preview", "confirm", "model"})
+	if err != nil {
+		return failf("%v", err)
+	}
+	if am.boolean("help") {
+		printHelp()
+		return 0
+	}
+	cfgPath, err := app.ConfigPath(am.get("config"))
+	if err != nil {
+		return failf("%v", err)
+	}
+	a, err := app.Open(cfgPath)
+	if err != nil {
+		return failf("%v", err)
+	}
+	defer a.Close()
+	preview := am.boolean("preview")
+	confirm := am.boolean("confirm")
+	if preview && confirm {
+		return failf("--preview and --confirm are mutually exclusive")
+	}
+	if !preview && !confirm {
+		preview = true
+	}
+	res, err := a.Backfill(context.Background(), app.BackfillOptions{
+		Preview: preview, Confirm: confirm, Scope: am.get("scope"), Model: am.boolean("model"),
+	})
+	if err != nil {
+		if res != nil && am.boolean("json") {
+			emitJSON(res)
+		}
+		return failErr(err)
+	}
+	if am.boolean("json") {
+		emitJSON(res)
+		return 0
+	}
+	fmt.Printf("Backfill %s\n", res.Status)
+	fmt.Printf("  run=%d vocab_version=%d vocab_hash=%s scope=%s\n", res.RunID, res.VocabVersion, res.VocabHash, res.Scope)
+	fmt.Printf("  processed=%d changed=%d model_calls=%d model_errors=%d\n", res.Processed, res.Changed, res.ModelCalls, res.ModelErrors)
+	for _, id := range res.ChangedIDs {
+		fmt.Printf("  - session %d changed\n", id)
+	}
+	return 0
+}

@@ -273,3 +273,68 @@ func SanitizeTitle(raw string) string {
 	}
 	return line
 }
+
+// Complete sends a bounded JSON-oriented chat completion request and returns
+// the first assistant message content. Callers must redact any user data before
+// passing it in; this client performs HTTP/secret handling only.
+func (c *Client) Complete(ctx context.Context, system, user string, maxTokens int) (string, error) {
+	if c == nil {
+		return "", errors.New("model client is nil")
+	}
+	if c.BaseURL == "" || c.Model == "" || c.APIKey == "" {
+		return "", errors.New("model is not fully configured")
+	}
+	if maxTokens <= 0 || maxTokens > 2048 {
+		maxTokens = 1024
+	}
+	reqBody := chatRequest{
+		Model: c.Model,
+		Messages: []chatMessage{
+			{Role: "system", Content: system},
+			{Role: "user", Content: user},
+		},
+		Temperature: 0.1,
+		MaxTokens:   maxTokens,
+	}
+	body, err := json.Marshal(reqBody)
+	if err != nil {
+		return "", fmt.Errorf("marshal model request: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpointFor(c.BaseURL), bytes.NewReader(body))
+	if err != nil {
+		return "", fmt.Errorf("build model request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Authorization", "Bearer "+c.APIKey)
+	resp, err := c.HTTPClient.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("model request failed: %w", err)
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+	if err != nil {
+		return "", fmt.Errorf("read model response: %w", err)
+	}
+	if len(data) > maxResponseBytes {
+		return "", errors.New("model response is too large")
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		msg := strings.TrimSpace(redact.Text(string(data)).Text)
+		if len(msg) > 300 {
+			msg = msg[:300] + "…"
+		}
+		return "", fmt.Errorf("model HTTP %d: %s", resp.StatusCode, msg)
+	}
+	var parsed chatResponse
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		return "", fmt.Errorf("decode model response: %w", err)
+	}
+	if parsed.Error != nil && len(parsed.Choices) == 0 {
+		return "", fmt.Errorf("model error: %s", strings.TrimSpace(redact.Text(parsed.Error.Message).Text))
+	}
+	if len(parsed.Choices) == 0 {
+		return "", errors.New("model returned no choices")
+	}
+	return parseContent(parsed.Choices[0].Message.Content)
+}

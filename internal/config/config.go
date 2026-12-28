@@ -124,10 +124,117 @@ func (t *TitleModelConfig) Validate() error {
 }
 
 type GitConfig struct {
-	Remote    string `yaml:"remote,omitempty" json:"remote,omitempty"`
-	Branch    string `yaml:"branch,omitempty" json:"branch,omitempty"`
-	UserName  string `yaml:"user_name,omitempty" json:"user_name,omitempty"`
-	UserEmail string `yaml:"user_email,omitempty" json:"user_email,omitempty"`
+	Remote              string `yaml:"remote,omitempty" json:"remote,omitempty"`
+	Branch              string `yaml:"branch,omitempty" json:"branch,omitempty"`
+	UserName            string `yaml:"user_name,omitempty" json:"user_name,omitempty"`
+	UserEmail           string `yaml:"user_email,omitempty" json:"user_email,omitempty"`
+	AutoPublish         bool   `yaml:"auto_publish,omitempty" json:"auto_publish,omitempty"`
+	RetryLimit          int    `yaml:"retry_limit,omitempty" json:"retry_limit,omitempty"`
+	RetryBackoffSeconds int    `yaml:"retry_backoff_seconds,omitempty" json:"retry_backoff_seconds,omitempty"`
+}
+
+// EnhancementConfig controls optional model-assisted knowledge extraction.
+// It is disabled by default and every enabling configuration must carry an
+// explicit consent generation so cached requests and stale responses are
+// isolated when consent is withdrawn or renewed.
+type EnhancementConfig struct {
+	Enabled            bool     `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+	ConsentGeneration  int      `yaml:"consent_generation,omitempty" json:"consent_generation,omitempty"`
+	Provider           string   `yaml:"provider,omitempty" json:"provider,omitempty"`
+	BaseURL            string   `yaml:"base_url,omitempty" json:"base_url,omitempty"`
+	Model              string   `yaml:"model,omitempty" json:"model,omitempty"`
+	APIKey             string   `yaml:"api_key,omitempty" json:"-"`
+	APIKeyEnv          string   `yaml:"api_key_env,omitempty" json:"api_key_env,omitempty"`
+	TimeoutSeconds     int      `yaml:"timeout_seconds,omitempty" json:"timeout_seconds,omitempty"`
+	DailyBudget        int      `yaml:"daily_budget,omitempty" json:"daily_budget,omitempty"`
+	InputRuneLimit     int      `yaml:"input_rune_limit,omitempty" json:"input_rune_limit,omitempty"`
+	AutoAdopt          bool     `yaml:"auto_adopt,omitempty" json:"auto_adopt,omitempty"`
+	AutoAdoptWhitelist []string `yaml:"auto_adopt_whitelist,omitempty" json:"auto_adopt_whitelist,omitempty"`
+	PromptVersion      string   `yaml:"prompt_version,omitempty" json:"prompt_version,omitempty"`
+	InsecureSkipVerify bool     `yaml:"tls_insecure_skip_verify,omitempty" json:"tls_insecure_skip_verify,omitempty"`
+}
+
+func (e *EnhancementConfig) ResolveAPIKey() (string, error) {
+	if key := strings.TrimSpace(e.APIKey); key != "" {
+		return key, nil
+	}
+	name := strings.TrimSpace(e.APIKeyEnv)
+	if name == "" {
+		return "", errors.New("config: enhancement.api_key or enhancement.api_key_env is required")
+	}
+	key := strings.TrimSpace(os.Getenv(name))
+	if key == "" {
+		return "", fmt.Errorf("config: environment variable %s is empty", name)
+	}
+	return key, nil
+}
+
+func (e *EnhancementConfig) Validate() error {
+	if !e.Enabled {
+		return nil
+	}
+	e.Provider = strings.TrimSpace(e.Provider)
+	if e.Provider == "" {
+		e.Provider = "openai-compatible"
+	}
+	if e.Provider != "openai-compatible" {
+		return fmt.Errorf("config: enhancement.provider %q is not supported", e.Provider)
+	}
+	e.BaseURL = strings.TrimSpace(e.BaseURL)
+	e.Model = strings.TrimSpace(e.Model)
+	e.APIKey = strings.TrimSpace(e.APIKey)
+	e.APIKeyEnv = strings.TrimSpace(e.APIKeyEnv)
+	if e.ConsentGeneration < 1 {
+		return errors.New("config: enhancement.consent_generation must be >= 1 when enhancement is enabled")
+	}
+	if e.BaseURL == "" {
+		return errors.New("config: enhancement.base_url is required when enhancement is enabled")
+	}
+	u, err := url.Parse(e.BaseURL)
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return fmt.Errorf("config: enhancement.base_url %q must be an http or https URL", e.BaseURL)
+	}
+	if e.Model == "" {
+		return errors.New("config: enhancement.model is required when enhancement is enabled")
+	}
+	if e.APIKey == "" && e.APIKeyEnv == "" {
+		return errors.New("config: enhancement.api_key or enhancement.api_key_env is required when enhancement is enabled")
+	}
+	if e.TimeoutSeconds < 0 {
+		return errors.New("config: enhancement.timeout_seconds must be >= 0")
+	}
+	if e.TimeoutSeconds == 0 {
+		e.TimeoutSeconds = 30
+	}
+	if e.DailyBudget < 0 {
+		return errors.New("config: enhancement.daily_budget must be >= 0")
+	}
+	if e.DailyBudget == 0 {
+		e.DailyBudget = 2
+	}
+	if e.InputRuneLimit < 0 {
+		return errors.New("config: enhancement.input_rune_limit must be >= 0")
+	}
+	if e.InputRuneLimit == 0 {
+		e.InputRuneLimit = 8000
+	}
+	if strings.TrimSpace(e.PromptVersion) == "" {
+		e.PromptVersion = "v1"
+	}
+	if e.AutoAdopt {
+		seen := map[string]bool{}
+		cleaned := make([]string, 0, len(e.AutoAdoptWhitelist))
+		for _, raw := range e.AutoAdoptWhitelist {
+			id := strings.TrimSpace(raw)
+			if id == "" || seen[id] {
+				continue
+			}
+			seen[id] = true
+			cleaned = append(cleaned, id)
+		}
+		e.AutoAdoptWhitelist = cleaned
+	}
+	return nil
 }
 
 // ScheduleConfig controls the periodic scheduled scan service. P0 manual
@@ -147,23 +254,24 @@ type ActivityConfig struct {
 }
 
 type Config struct {
-	Schema          int              `yaml:"schema" json:"schema"`
-	DeviceID        string           `yaml:"device_id" json:"device_id"`
-	DeviceName      string           `yaml:"device_name" json:"device_name"`
-	Timezone        string           `yaml:"timezone" json:"timezone"`
-	VaultRepo       string           `yaml:"vault_repo" json:"vault_repo"`
-	RawSessionsDir  string           `yaml:"raw_sessions_dir" json:"raw_sessions_dir"`
-	AttachmentsDir  string           `yaml:"attachments_dir,omitempty" json:"attachments_dir,omitempty"`
-	VocabPath       string           `yaml:"vocab_path" json:"vocab_path"`
-	RedactRulesPath string           `yaml:"redact_rules_path,omitempty" json:"redact_rules_path,omitempty"`
-	Sources         SourceConfig     `yaml:"sources" json:"sources"`
-	Projects        []Project        `yaml:"projects" json:"projects"`
-	Git             GitConfig        `yaml:"git" json:"git"`
-	TitleModel      TitleModelConfig `yaml:"title_model,omitempty" json:"title_model,omitempty"`
-	Schedule        ScheduleConfig   `yaml:"schedule,omitempty" json:"schedule,omitempty"`
-	Activity        ActivityConfig   `yaml:"activity,omitempty" json:"activity,omitempty"`
-	ConfigDir       string           `yaml:"-" json:"-"`
-	Path            string           `yaml:"-" json:"-"`
+	Schema          int               `yaml:"schema" json:"schema"`
+	DeviceID        string            `yaml:"device_id" json:"device_id"`
+	DeviceName      string            `yaml:"device_name" json:"device_name"`
+	Timezone        string            `yaml:"timezone" json:"timezone"`
+	VaultRepo       string            `yaml:"vault_repo" json:"vault_repo"`
+	RawSessionsDir  string            `yaml:"raw_sessions_dir" json:"raw_sessions_dir"`
+	AttachmentsDir  string            `yaml:"attachments_dir,omitempty" json:"attachments_dir,omitempty"`
+	VocabPath       string            `yaml:"vocab_path" json:"vocab_path"`
+	RedactRulesPath string            `yaml:"redact_rules_path,omitempty" json:"redact_rules_path,omitempty"`
+	Sources         SourceConfig      `yaml:"sources" json:"sources"`
+	Projects        []Project         `yaml:"projects" json:"projects"`
+	Git             GitConfig         `yaml:"git" json:"git"`
+	TitleModel      TitleModelConfig  `yaml:"title_model,omitempty" json:"title_model,omitempty"`
+	Enhancement     EnhancementConfig `yaml:"enhancement,omitempty" json:"enhancement,omitempty"`
+	Schedule        ScheduleConfig    `yaml:"schedule,omitempty" json:"schedule,omitempty"`
+	Activity        ActivityConfig    `yaml:"activity,omitempty" json:"activity,omitempty"`
+	ConfigDir       string            `yaml:"-" json:"-"`
+	Path            string            `yaml:"-" json:"-"`
 }
 
 func ConfigDir() (string, error) {
@@ -365,6 +473,21 @@ func (c *Config) Validate() error {
 	}
 	if err := c.TitleModel.Validate(); err != nil {
 		return err
+	}
+	if err := c.Enhancement.Validate(); err != nil {
+		return err
+	}
+	if c.Git.RetryLimit == 0 {
+		c.Git.RetryLimit = 3
+	}
+	if c.Git.RetryLimit < 1 || c.Git.RetryLimit > 10 {
+		return errors.New("config: git.retry_limit must be between 1 and 10")
+	}
+	if c.Git.RetryBackoffSeconds == 0 {
+		c.Git.RetryBackoffSeconds = 1
+	}
+	if c.Git.RetryBackoffSeconds < 1 || c.Git.RetryBackoffSeconds > 60 {
+		return errors.New("config: git.retry_backoff_seconds must be between 1 and 60")
 	}
 	if len(c.Projects) == 0 {
 		return errors.New("config: at least one project is required")

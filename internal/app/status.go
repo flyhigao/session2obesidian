@@ -34,19 +34,21 @@ type ActivityInfo struct {
 }
 
 type StatusResult struct {
-	DeviceName     string               `json:"device_name"`
-	Timezone       string               `json:"timezone"`
-	VaultRepo      string               `json:"vault_repo"`
-	ConfigPath     string               `json:"config_path"`
-	BaselineAt     string               `json:"baseline_at,omitempty"`
-	StatusCounts   map[string]int       `json:"status_counts"`
-	PendingHistory []PendingSessionInfo `json:"pending_history,omitempty"`
-	Conflicts      []string             `json:"conflicts,omitempty"`
-	LatestGitTxn   *store.GitTxn        `json:"latest_git_txn,omitempty"`
-	ManagedFiles   int                  `json:"managed_files"`
-	ActivityCounts map[string]int       `json:"activity_counts,omitempty"`
-	Activities     []ActivityInfo       `json:"activities,omitempty"`
-	Schedule       *ScheduleStatus      `json:"schedule,omitempty"`
+	DeviceName        string               `json:"device_name"`
+	Timezone          string               `json:"timezone"`
+	VaultRepo         string               `json:"vault_repo"`
+	ConfigPath        string               `json:"config_path"`
+	BaselineAt        string               `json:"baseline_at,omitempty"`
+	StatusCounts      map[string]int       `json:"status_counts"`
+	PendingHistory    []PendingSessionInfo `json:"pending_history,omitempty"`
+	Conflicts         []string             `json:"conflicts,omitempty"`
+	LatestGitTxn      *store.GitTxn        `json:"latest_git_txn,omitempty"`
+	ManagedFiles      int                  `json:"managed_files"`
+	ActivityCounts    map[string]int       `json:"activity_counts,omitempty"`
+	Activities        []ActivityInfo       `json:"activities,omitempty"`
+	Schedule          *ScheduleStatus      `json:"schedule,omitempty"`
+	EnhancementCounts map[string]int       `json:"enhancement_counts,omitempty"`
+	PendingGitTxns    int                  `json:"pending_git_txns"`
 }
 
 // Status summarizes session states, pending history, managed conflicts and the
@@ -136,6 +138,16 @@ func (a *App) Status() (*StatusResult, error) {
 	if txn, err := a.Store.LatestGitTxn(); err == nil {
 		res.LatestGitTxn = txn
 	} else if !errors.Is(err, store.ErrNotFound) {
+		return nil, err
+	}
+	if counts, err := a.Store.ModelSuggestionCounts(); err == nil {
+		res.EnhancementCounts = counts
+	} else {
+		return nil, err
+	}
+	if pending, err := a.Store.PendingGitTxns(); err == nil {
+		res.PendingGitTxns = len(pending)
+	} else {
 		return nil, err
 	}
 	if sched, serr := a.ScheduleStatus(); serr == nil {

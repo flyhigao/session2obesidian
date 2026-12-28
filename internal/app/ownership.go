@@ -346,6 +346,19 @@ func (a *App) buildManagementBlock(sess *store.Session, ps *PreparedSession, msg
 			Reason:    d.Reason,
 		})
 	}
+	relations := knowledge.DetectRelations(msgs, a.Vocab, matches)
+	relations = a.mergeApprovedRelations(sess, msgs, decisions, relations)
+	for _, rm := range relations {
+		block.Relations = append(block.Relations, render.ManagementRelation{
+			RelationID:    rm.Relation.ID,
+			Name:          rm.Relation.Name,
+			SourceConcept: rm.Source.ID,
+			TargetConcept: rm.Target.ID,
+			Target:        rm.Target.Target,
+			Projection:    rm.Relation.Projection,
+			Evidence:      append([]string(nil), rm.Evidence...),
+		})
+	}
 	for _, o := range overrides {
 		block.MessageOverrides = append(block.MessageOverrides, render.ManagementOverride{
 			MessageID: o.MessageID,
@@ -353,33 +366,11 @@ func (a *App) buildManagementBlock(sess *store.Session, ps *PreparedSession, msg
 			Reason:    o.Reason,
 		})
 	}
-	if a.Store != nil {
-		managed, err := a.Store.ListManagedFiles()
-		if err != nil {
-			return nil, err
-		}
-		paths := make([]string, 0, len(managed))
-		for p := range managed {
-			if p == sess.RawPath {
-				continue
-			}
-			paths = append(paths, p)
-		}
-		sort.Strings(paths)
-		for _, p := range paths {
-			kind := ""
-			if full, err := a.safeVaultPath(p); err == nil {
-				if b, err := os.ReadFile(full); err == nil {
-					h := store.FileSHA256(b)
-					kind = "managed"
-					if strings.HasPrefix(p, strings.TrimSuffix(a.Cfg.RawSessionsDir, "/")+"/") || p == sess.RawPath {
-						kind = "raw"
-					}
-					block.Managed = append(block.Managed, render.ManagementMember{Path: p, Kind: kind, Revision: h})
-				}
-			}
-		}
-	}
+	// A raw session note has no vault-wide managed member list. Recording
+	// revisions of unrelated notes would make every note depend on every
+	// other note's latest edit and prevent idempotent re-rendering. Managed
+	// region membership is therefore tracked only where a note actually has
+	// a generated region (for example project index notes).
 	return block, nil
 }
 
