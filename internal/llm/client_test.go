@@ -140,3 +140,12 @@ func TestSanitizeTitle(t *testing.T) {
 		}
 	}
 }
+
+func TestThinkingDisabledOnlyForDeepSeekEndpoints(t *testing.T) {
+	if got := thinkingForTitleEndpoint("https://api.deepseek.com/v1"); got == nil || got.Type != "disabled" {
+		t.Fatalf("deepseek thinking=%+v", got)
+	}
+	if got := thinkingForTitleEndpoint("https://example.com/v1"); got != nil {
+		t.Fatalf("generic thinking=%+v", got)
+	}
+}

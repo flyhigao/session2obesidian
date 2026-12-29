@@ -90,6 +90,11 @@ type chatRequest struct {
 	Messages    []chatMessage `json:"messages"`
 	Temperature float64       `json:"temperature"`
 	MaxTokens   int           `json:"max_tokens,omitempty"`
+	Thinking    *thinkingMode `json:"thinking,omitempty"`
+}
+
+type thinkingMode struct {
+	Type string `json:"type"`
 }
 
 type chatResponse struct {
@@ -101,6 +106,16 @@ type chatResponse struct {
 	Error *struct {
 		Message string `json:"message"`
 	} `json:"error"`
+}
+
+// thinkingForTitleEndpoint disables chain-of-thought on DeepSeek-compatible
+// endpoints. Titles need no reasoning, and leaving it on can consume the whole
+// output budget before any title is emitted.
+func thinkingForTitleEndpoint(baseURL string) *thinkingMode {
+	if strings.Contains(strings.ToLower(strings.TrimSpace(baseURL)), "deepseek.com") {
+		return &thinkingMode{Type: "disabled"}
+	}
+	return nil
 }
 
 func endpointFor(baseURL string) string {
@@ -165,6 +180,7 @@ func (c *Client) SummarizeConversationTitle(ctx context.Context, conversation []
 		},
 		Temperature: 0.2,
 		MaxTokens:   128,
+		Thinking:    thinkingForTitleEndpoint(c.BaseURL),
 	}
 	body, err := json.Marshal(reqBody)
 	if err != nil {
