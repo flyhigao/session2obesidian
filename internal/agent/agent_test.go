@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/flyhigao/session2obesidian/internal/bundle"
+	"github.com/flyhigao/session2obesidian/internal/hostinfo"
 )
 
 type fakeWebDAV struct {
@@ -203,6 +204,11 @@ func TestRunFullThenIncrementalAndSkip(t *testing.T) {
 		u := unpackBundle(t, data)
 		if !u.Manifest.FullSnapshot || u.Manifest.BundleIndex != 1 || u.Manifest.BundleCount != 1 {
 			t.Fatalf("first manifest = %+v for %s", u.Manifest, name)
+		}
+		host := hostinfo.Detect()
+		if u.Manifest.Hostname != host.Hostname || u.Manifest.IPAddress != host.IPAddress || u.Manifest.IPStatic != host.IPStatic {
+			t.Fatalf("manifest host identity = hostname:%q ip:%q static:%v, want hostname:%q ip:%q static:%v",
+				u.Manifest.Hostname, u.Manifest.IPAddress, u.Manifest.IPStatic, host.Hostname, host.IPAddress, host.IPStatic)
 		}
 		if len(u.Manifest.Files) != 1 || u.Manifest.Files[0].RelativePath != "project/a.jsonl" {
 			t.Fatalf("first manifest files = %+v", u.Manifest.Files)

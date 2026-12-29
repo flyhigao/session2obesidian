@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/flyhigao/session2obesidian/internal/config"
+	"github.com/flyhigao/session2obesidian/internal/hostinfo"
 	"github.com/flyhigao/session2obesidian/internal/knowledge"
 	"github.com/flyhigao/session2obesidian/internal/model"
 	"github.com/flyhigao/session2obesidian/internal/redact"
@@ -172,9 +173,7 @@ func Init(opts InitOptions) (*InitResult, error) {
 	vocabPath := config.DefaultVocabPathIn(configDir)
 	deviceName := strings.TrimSpace(opts.DeviceName)
 	if deviceName == "" {
-		if h, err := os.Hostname(); err == nil {
-			deviceName = h
-		}
+		deviceName = hostinfo.CurrentDisplayName()
 		if deviceName == "" {
 			deviceName = "device"
 		}

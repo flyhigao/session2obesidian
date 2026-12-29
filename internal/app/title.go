@@ -47,7 +47,30 @@ func firstUserMessagesForTitleWithEngine(messages []model.Message, limit int, en
 	return out
 }
 
-func (a *App) generateSessionTitle(userMessages []string) (string, error) {
+// conversationForTitleWithEngine returns every non-empty user/assistant message
+// in order, redacted with the active rules engine. Title generation uses the
+// full conversation so the model can see what the session ultimately worked on
+// instead of guessing from the first pasted URL or document.
+func conversationForTitleWithEngine(messages []model.Message, engine *redact.Engine) []llm.ConversationMessage {
+	if engine == nil {
+		engine = redact.DefaultEngine()
+	}
+	out := make([]llm.ConversationMessage, 0, len(messages))
+	for _, m := range messages {
+		role := strings.ToLower(strings.TrimSpace(m.Role))
+		if role != "user" && role != "assistant" {
+			continue
+		}
+		text := strings.TrimSpace(engine.Text(m.Text).Text)
+		if text == "" {
+			continue
+		}
+		out = append(out, llm.ConversationMessage{Role: role, Text: text})
+	}
+	return out
+}
+
+func (a *App) generateSessionTitle(conversation []llm.ConversationMessage) (string, error) {
 	key, err := a.Cfg.TitleModel.ResolveAPIKey()
 	if err != nil {
 		return "", fmt.Errorf("title model: %w", err)
@@ -57,7 +80,7 @@ func (a *App) generateSessionTitle(userMessages []string) (string, error) {
 		timeout = llm.DefaultTimeout
 	}
 	client := llm.NewClient(a.Cfg.TitleModel.BaseURL, a.Cfg.TitleModel.Model, key, timeout, a.Cfg.TitleModel.InsecureSkipVerify)
-	title, err := client.SummarizeSessionTitle(context.Background(), userMessages)
+	title, err := client.SummarizeConversationTitle(context.Background(), conversation)
 	if err != nil {
 		return "", fmt.Errorf("title model: %w", err)
 	}

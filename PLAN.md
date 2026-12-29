@@ -85,7 +85,9 @@ files/<source-id>/<相对路径>
   "schema_version": 1,
   "device_id": "dev-1",
   "device_name": "laptop",
-  "hostname": "laptop-host",
+  "hostname": "mac-studio",
+  "ip_address": "192.168.2.10",
+  "ip_static": true,
   "captured_at": "2026-12-29T12:00:05+08:00",
   "slot": "20261229T1200",
   "timezone": "Asia/Shanghai",
@@ -320,7 +322,8 @@ s2o-server status --config <path> [--json]
 ```yaml
 schema: 1
 device_id: center
-device_name: center-server
+# 可省略；默认使用 <hostname>[-<静态IP>]，例如 lxd-ubu2204-192.168.2.97
+device_name: lxd-ubu2204-192.168.2.97
 timezone: Asia/Shanghai
 state_db: /var/lib/s2o/state.db
 serve_root: /var/lib/s2o/dav
@@ -367,13 +370,21 @@ limits:
 
 ### Phase 4：中央加工与 Git 发布（已完成 2026-12-29）
 
+#### 设备命名规则（补充）
+
+- manifest v1 增加可选 `ip_address`（IPv4）和 `ip_static`；`ip_static: true` 时必须提供合法 `ip_address`。
+- 设备展示名优先取 `hostname`：IP 为非 DHCP（静态）时拼成 `<hostname>-<静态IP>`；DHCP IP 不拼入；没有 `hostname` 时回退 `device_name` / `device_id`。
+- 中心服务器 `device_name` 可省略，默认使用当前主机同样规则生成的名称（Linux/macOS/Windows 由 Go 实现检测路由/DHCP 状态）。
+- 展示名用于 vault `raw-sessions/<设备展示名>/` 目录及设备列表，不再使用 `center-server` 这类无关名称。
+
 1. [x] `internal/center` 物化 raw 视图并接入现有 `app` 扫描/解析/脱敏/渲染/知识关联流程。
 2. [x] 建立 `process_jobs` 队列、失败重试、状态查询。
 3. [x] 复用 `internal/gitsync` 完成服务器唯一发布者提交/推送/对账/恢复。
 4. [x] 接入标题/增强/回填/预算/人工决定服务器存储；保持 LLM 未配置时完全离线；`sources_roots: []` 等空映射/空列表配置兼容。
 5. [x] 测试：从原始归档重建历史、脱敏规则更新回扫、重复批次幂等、坏包不进入加工、Git 远端前进重试/崩溃恢复、不覆盖无关文件、标题/增强/预算/人工决定持久化、旧单机测试全部通过；CLI `run --once --json` 验收覆盖。
 6. [x] 验收：上传一个 bundle 后 `s2o-server run --once` 能生成/更新 vault 笔记，并可在本地 bare Git 远端看到提交。
-7. [x] 真实部署验收（2026-12-29）：在本机中心服务器处理真实 bundle 并成功推送 `raw-sessions/center-server/` 新笔记到 `github.com/flyhigao/obsidian_1` `main`；同时修复旧 vault 无管理块远端笔记与未跟踪旧项目页的迁移兼容问题并补回归测试。
+7. [x] 真实部署验收（2026-12-29）：在本机中心服务器处理真实 bundle 并成功推送 `raw-sessions/<设备展示名>/` 新笔记到 `github.com/flyhigao/obsidian_1` `main`；同时修复旧 vault 无管理块远端笔记与未跟踪旧项目页的迁移兼容问题并补回归测试。
+8. [x] 设备命名：Agent 采集 `hostname`/`ip_address`/`ip_static`，非 DHCP 时展示名为 `<hostname>-<IP>`；中心服务器默认名称自动生成并迁移原 `center-server` 路径。
 
 ### Phase 5：调度、部署文档与全量回归
 

@@ -43,6 +43,8 @@ func run(args []string) int {
 		return cmdIngest(args[1:])
 	case "process":
 		return cmdProcess(args[1:])
+	case "retitle":
+		return cmdRetitle(args[1:])
 	case "run":
 		return cmdRun(args[1:])
 	case "status":
@@ -61,6 +63,7 @@ Usage:
   s2o-server config-check --config <path> [--json]
   s2o-server ingest --config <path> [--once] [--device <device-id>] [--interval 30s] [--json]
   s2o-server process --config <path> [--once] [--batch <id>] [--interval 30s] [--json]
+  s2o-server retitle --config <path> --device <device-id> --session <id> [--json]
   s2o-server run --config <path> [--once] [--interval 30s] [--device <device-id>] [--json]
   s2o-server status --config <path> [--json]
   s2o-server version
@@ -351,6 +354,53 @@ func cmdProcess(args []string) int {
 type runSummary struct {
 	Ingest  ingest.Summary `json:"ingest"`
 	Process center.Summary `json:"process"`
+}
+
+func cmdRetitle(args []string) int {
+	fs := newFlagSet("retitle")
+	configPath := fs.String("config", defaultConfigPath(), "server config path")
+	device := fs.String("device", "", "device id owning the session")
+	session := fs.String("session", "", "session id, source id or prefix")
+	asJSON := fs.Bool("json", false, "JSON output")
+	if help, err := parse(fs, args); err != nil {
+		return failf("%v", err)
+	} else if help {
+		printHelp(os.Stdout)
+		return 0
+	}
+	if strings.TrimSpace(*device) == "" {
+		return failf("--device is required")
+	}
+	if strings.TrimSpace(*session) == "" {
+		return failf("--session is required")
+	}
+	_, st, _, proc, err := openProcessor(*configPath)
+	if err != nil {
+		return failf("%v", err)
+	}
+	defer st.Close()
+	res, syncRes, err := proc.RetitleDeviceSession(context.Background(), strings.TrimSpace(*device), strings.TrimSpace(*session))
+	if *asJSON {
+		emitJSON(map[string]any{"retitle": res, "sync": syncRes, "error": errorString(err)})
+	} else if err != nil {
+		fmt.Printf("retitle error: %v\n", err)
+	} else {
+		fmt.Printf("retitle session=%d source_id=%s\n  old=%s\n  new=%s\n  raw_note=%s\n", res.SessionID, res.SourceID, res.OldTitle, res.NewTitle, res.RawPath)
+		if syncRes != nil {
+			fmt.Printf("  sync=%s\n", syncRes.Status)
+		}
+	}
+	if err != nil {
+		return failf("retitle: %v", err)
+	}
+	return 0
+}
+
+func errorString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
 }
 
 func cmdRun(args []string) int {

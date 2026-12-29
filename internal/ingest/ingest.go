@@ -322,9 +322,13 @@ func (in *Ingester) processBundle(ctx context.Context, deviceID, srcPath, filena
 		return item, fmt.Errorf("marshal manifest: %w", err)
 	}
 	recv := in.now().UTC().Format(time.RFC3339)
+	displayName := bundle.DisplayDeviceName(&m)
+	if displayName == "" {
+		displayName = deviceID
+	}
 	batch := store.IngestBatch{
 		DeviceID:     deviceID,
-		DeviceName:   m.DeviceName,
+		DeviceName:   displayName,
 		BundleSHA256: sha,
 		Slot:         m.Slot,
 		CapturedAt:   m.CapturedAt,

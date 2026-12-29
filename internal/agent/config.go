@@ -19,6 +19,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/flyhigao/session2obesidian/internal/bundle"
+	"github.com/flyhigao/session2obesidian/internal/hostinfo"
 )
 
 // ConfigSchema is the supported s2o-agent configuration schema version.
@@ -44,6 +45,18 @@ type Config struct {
 	ConfigPath string `yaml:"-"`
 	// Location is the loaded timezone.
 	Location *time.Location `yaml:"-"`
+}
+
+// DisplayName returns the configured device name, or the detected
+// hostname[-ip] when device_name is omitted.
+func (c *Config) DisplayName() string {
+	if c == nil {
+		return ""
+	}
+	if name := strings.TrimSpace(c.DeviceName); name != "" {
+		return name
+	}
+	return hostinfo.CurrentDisplayName()
 }
 
 // SourceConfig describes one allowed raw source root.

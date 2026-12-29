@@ -10,12 +10,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/flyhigao/session2obesidian/internal/hostinfo"
 )
 
 const (
@@ -103,6 +106,8 @@ type Manifest struct {
 	DeviceID      string      `json:"device_id"`
 	DeviceName    string      `json:"device_name,omitempty"`
 	Hostname      string      `json:"hostname,omitempty"`
+	IPAddress     string      `json:"ip_address,omitempty"`
+	IPStatic      bool        `json:"ip_static,omitempty"`
 	CapturedAt    string      `json:"captured_at"`
 	Slot          string      `json:"slot"`
 	Timezone      string      `json:"timezone"`
@@ -165,6 +170,23 @@ func BundleName(slot string, index int, bundleSHA string) (string, error) {
 		return "", errors.New("bundle sha256 must be hexadecimal with at least 16 characters")
 	}
 	return fmt.Sprintf("%s-%03d-%s.tar.gz", slot, index, sum[:16]), nil
+}
+
+// DisplayDeviceName returns the concise device name used for rendered paths:
+// the hostname, with a static IPv4 address appended (hostname-ip). It falls
+// back to device_name then device_id for manifests from older agents.
+func DisplayDeviceName(m *Manifest) string {
+	if m == nil {
+		return ""
+	}
+	hostname := strings.TrimSpace(strings.TrimSuffix(m.Hostname, "."))
+	if hostname == "" {
+		hostname = strings.TrimSpace(strings.TrimSuffix(m.DeviceName, "."))
+	}
+	if hostname == "" {
+		return strings.TrimSpace(m.DeviceID)
+	}
+	return hostinfo.DisplayName(hostname, m.IPAddress, m.IPStatic)
 }
 
 // ValidateDeviceID checks the upload device identifier format.
@@ -249,6 +271,14 @@ func ValidateManifest(m *Manifest, limits Limits) error {
 	}
 	if err := ValidateDeviceID(m.DeviceID); err != nil {
 		return err
+	}
+	if ip := strings.TrimSpace(m.IPAddress); ip != "" {
+		parsed := net.ParseIP(ip)
+		if parsed == nil || parsed.To4() == nil {
+			return fmt.Errorf("invalid ip_address %q: expected IPv4 address", m.IPAddress)
+		}
+	} else if m.IPStatic {
+		return errors.New("ip_static requires ip_address")
 	}
 	if _, err := SlotStart(m.Slot); err != nil {
 		return err

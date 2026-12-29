@@ -189,7 +189,13 @@ func marshalJSON(v any) ([]byte, error) {
 }
 
 func placeBundle(t *testing.T, e *testEnv, deviceID, sourceID, sessionFile, runID string) string {
+	t.Helper()
 	name, data := buildBundle(t, deviceID, sourceID, sessionFile, runID)
+	return placeBundlePayload(t, e, deviceID, name, data, runID)
+}
+
+func placeBundlePayload(t *testing.T, e *testEnv, deviceID, name string, data []byte, runID string) string {
+	t.Helper()
 	inbox := filepath.Join(e.serveRoot, deviceID, "inbox")
 	if err := os.MkdirAll(inbox, 0o755); err != nil {
 		t.Fatal(err)
@@ -221,14 +227,19 @@ func buildBundle(t *testing.T, deviceID, sourceID, sessionFile, runID string) (s
 		BundleCount:   1,
 		Sources:       []bundle.Source{{ID: sourceID, Agent: "pi", RootHint: "/root/.pi/agent/sessions"}},
 	}
+	return buildBundleWithManifest(t, manifest, sessionFile)
+}
+
+func buildBundleWithManifest(t *testing.T, manifest bundle.Manifest, sessionFile string) (string, []byte) {
+	t.Helper()
 	var buf bytes.Buffer
 	_, sha, err := bundle.Pack(manifest, []bundle.FileInput{{
-		SourceID: sourceID, Agent: "pi", RelativePath: filepath.Base(sessionFile), Path: sessionFile,
+		SourceID: manifest.Sources[0].ID, Agent: manifest.Sources[0].Agent, RelativePath: filepath.Base(sessionFile), Path: sessionFile,
 	}}, &buf, bundle.DefaultLimits())
 	if err != nil {
 		t.Fatal(err)
 	}
-	name, err := bundle.BundleName("20261229T1200", 1, sha)
+	name, err := bundle.BundleName(manifest.Slot, manifest.BundleIndex, sha)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -562,6 +573,53 @@ func TestCenterRemoteAheadAndStaleRecovery(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(e.vault, "unrelated-local.txt")); err != nil {
 		t.Fatalf("unrelated local file disappeared: %v", err)
+	}
+}
+
+func TestCenterUsesPerDeviceHostnameAndStaticIP(t *testing.T) {
+	e := setupTestEnv(t, rulesV1, ingest.ProcessConfig{})
+	src := writeSessionJSONL(t, filepath.Join(e.root, "src"), "host-session.jsonl", "pi-host-1", e.projectDir, []string{
+		"Host naming test", "Assistant", "Second question", "Third question",
+	})
+	manifest := bundle.Manifest{
+		SchemaVersion: bundle.SchemaVersion,
+		DeviceID:      "dev-1",
+		DeviceName:    "center-dev-1",
+		Hostname:      "lxd-ubu2204",
+		IPAddress:     "192.168.2.97",
+		IPStatic:      true,
+		CapturedAt:    "2026-12-29T12:00:00Z",
+		Slot:          "20261229T1200",
+		Timezone:      "UTC",
+		FullSnapshot:  true,
+		RunID:         "run-host-1",
+		BundleIndex:   1,
+		BundleCount:   1,
+		Sources:       []bundle.Source{{ID: "pi-main", Agent: "pi", RootHint: "/root/.pi/agent/sessions"}},
+	}
+	name, data := buildBundleWithManifest(t, manifest, src)
+	placeBundlePayload(t, e, "dev-1", name, data, "run-host-1")
+	ctx := context.Background()
+	if _, err := e.ing.Run(ctx, ingest.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	dev, err := e.st.GetDevice("dev-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dev.DeviceName != "lxd-ubu2204-192.168.2.97" {
+		t.Fatalf("device display name=%q want lxd-ubu2204-192.168.2.97", dev.DeviceName)
+	}
+	proc, err := NewProcessor(e.cfg, e.st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ps, err := proc.Process(ctx, 0); err != nil || ps.Succeeded != 1 {
+		t.Fatalf("process: %+v err=%v", ps, err)
+	}
+	rawPath, _ := vaultNoteForSource(t, e.st, "pi", "pi-host-1")
+	if !strings.Contains(rawPath, "/lxd-ubu2204-192.168.2.97/") || strings.Contains(rawPath, "center") {
+		t.Fatalf("raw path=%q, want device hostname-ip segment", rawPath)
 	}
 }
 

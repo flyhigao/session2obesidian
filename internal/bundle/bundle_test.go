@@ -146,8 +146,14 @@ func TestValidateManifestRejectsInvalid(t *testing.T) {
 		},
 		"size limit": func(m *Manifest) { m.Files[0].Size = 2 << 30 },
 		"run id":     func(m *Manifest) { m.RunID = "../bad" },
-		"index":      func(m *Manifest) { m.BundleIndex = 2; m.BundleCount = 1 },
-		"count":      func(m *Manifest) { m.BundleCount = 0; m.BundleIndex = 0 },
+		"bad ip":     func(m *Manifest) { m.IPAddress = "not-an-ip" },
+		"ipv6":       func(m *Manifest) { m.IPAddress = "2001:db8::1" },
+		"static empty ip": func(m *Manifest) {
+			m.IPAddress = ""
+			m.IPStatic = true
+		},
+		"index": func(m *Manifest) { m.BundleIndex = 2; m.BundleCount = 1 },
+		"count": func(m *Manifest) { m.BundleCount = 0; m.BundleIndex = 0 },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -159,6 +165,32 @@ func TestValidateManifestRejectsInvalid(t *testing.T) {
 				t.Fatalf("ValidateManifest accepted invalid case %q: %+v", name, m)
 			}
 		})
+	}
+}
+
+func TestDisplayDeviceName(t *testing.T) {
+	cases := []struct {
+		name string
+		m    Manifest
+		want string
+	}{
+		{name: "legacy device name", m: Manifest{DeviceID: "dev-1", DeviceName: "laptop"}, want: "laptop"},
+		{name: "hostname dhcp", m: Manifest{DeviceID: "dev-1", Hostname: "laptop", IPAddress: "10.0.0.8"}, want: "laptop-10.0.0"},
+		{name: "hostname dhcp private", m: Manifest{DeviceID: "dev-1", Hostname: "laptop", IPAddress: "192.168.2.50"}, want: "laptop-192.168.2"},
+		{name: "hostname static", m: Manifest{DeviceID: "dev-1", Hostname: "lxd-ubu2204", IPAddress: "192.168.2.97", IPStatic: true}, want: "lxd-ubu2204-192.168.2.97"},
+		{name: "hostname overrides device name", m: Manifest{DeviceID: "dev-1", DeviceName: "center-dev-1", Hostname: "lxd-ubu2204", IPAddress: "192.168.2.97", IPStatic: true}, want: "lxd-ubu2204-192.168.2.97"},
+		{name: "already suffixed", m: Manifest{DeviceID: "dev-1", Hostname: "host-10.0.0.5", IPAddress: "10.0.0.5", IPStatic: true}, want: "host-10.0.0.5"},
+		{name: "device id fallback", m: Manifest{DeviceID: "dev-1"}, want: "dev-1"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := DisplayDeviceName(&tc.m); got != tc.want {
+				t.Fatalf("DisplayDeviceName()=%q want %q", got, tc.want)
+			}
+		})
+	}
+	if got := DisplayDeviceName(nil); got != "" {
+		t.Fatalf("DisplayDeviceName(nil)=%q", got)
 	}
 }
 

@@ -12,14 +12,32 @@ import (
 	"strings"
 
 	"github.com/flyhigao/session2obesidian/internal/config"
+	"github.com/flyhigao/session2obesidian/internal/hostinfo"
 	"github.com/flyhigao/session2obesidian/internal/ingest"
 	"github.com/flyhigao/session2obesidian/internal/knowledge"
 )
 
 // BuildAppConfig translates the center-server configuration into the existing
-// single-machine app configuration for one processed device. extraSources are
-// the materialized raw roots created from that device's archived files.
+// single-machine app configuration using the configured fallback device name.
+// extraSources are the materialized raw roots created from that device's
+// archived files.
 func BuildAppConfig(ing *ingest.Config, deviceID string, extraSources []config.ExtraSource) (*config.Config, error) {
+	deviceName := ""
+	if ing != nil {
+		deviceName = strings.TrimSpace(ing.DeviceName)
+	}
+	if deviceName == "" {
+		deviceName = hostinfo.CurrentDisplayName()
+	}
+	if deviceName == "" && ing != nil {
+		deviceName = ing.DeviceID
+	}
+	return BuildAppConfigForDevice(ing, deviceID, deviceName, extraSources)
+}
+
+// BuildAppConfigForDevice builds the app configuration for one device using
+// that device's display name (typically <hostname>[-<static-ip>]).
+func BuildAppConfigForDevice(ing *ingest.Config, deviceID, deviceName string, extraSources []config.ExtraSource) (*config.Config, error) {
 	if ing == nil {
 		return nil, errors.New("ingest config is nil")
 	}
@@ -33,16 +51,8 @@ func BuildAppConfig(ing *ingest.Config, deviceID string, extraSources []config.E
 	if len(ing.Projects) == 0 {
 		return nil, errors.New("at least one project is required for processing")
 	}
-	if strings.TrimSpace(ing.DeviceName) == "" {
-		// App config requires device_name; the upload device_id is a stable
-		// fallback when the server operator did not set a display name.
-		ingDeviceName := ing.DeviceName
-		if ingDeviceName == "" {
-			ingDeviceName = ing.DeviceID
-		}
-		ing = cloneWithDeviceName(ing, ingDeviceName)
-	}
-	if strings.TrimSpace(ing.DeviceName) == "" {
+	deviceName = strings.TrimSpace(deviceName)
+	if deviceName == "" {
 		return nil, errors.New("device_name is required")
 	}
 
@@ -114,7 +124,7 @@ func BuildAppConfig(ing *ingest.Config, deviceID string, extraSources []config.E
 	appCfg := &config.Config{
 		Schema:          config.Schema,
 		DeviceID:        ing.DeviceID,
-		DeviceName:      ing.DeviceName,
+		DeviceName:      deviceName,
 		Timezone:        ing.Timezone,
 		VaultRepo:       ing.VaultRepo,
 		RawSessionsDir:  rawSessionsDir,
@@ -141,10 +151,4 @@ func BuildAppConfig(ing *ingest.Config, deviceID string, extraSources []config.E
 		}
 	}
 	return appCfg, nil
-}
-
-func cloneWithDeviceName(ing *ingest.Config, name string) *ingest.Config {
-	cp := *ing
-	cp.DeviceName = name
-	return &cp
 }

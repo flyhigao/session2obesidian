@@ -130,7 +130,7 @@ func cmdConfigCheck(args []string) int {
 		"valid":            tokenErr == nil,
 		"config_path":      cfg.ConfigPath,
 		"device_id":        cfg.DeviceID,
-		"device_name":      cfg.DeviceName,
+		"device_name":      cfg.DisplayName(),
 		"timezone":         cfg.Timezone,
 		"webdav_url":       cfg.WebDAVURL,
 		"username":         cfg.Username,
@@ -152,7 +152,7 @@ func cmdConfigCheck(args []string) int {
 		return 0
 	}
 	fmt.Printf("config: %s\n", cfg.ConfigPath)
-	fmt.Printf("device: %s (%s)\n", cfg.DeviceID, cfg.DeviceName)
+	fmt.Printf("device: %s (%s)\n", cfg.DeviceID, cfg.DisplayName())
 	fmt.Printf("timezone: %s\n", cfg.Timezone)
 	fmt.Printf("webdav: %s user=%s\n", cfg.WebDAVURL, cfg.Username)
 	fmt.Printf("state: %s\n", cfg.StateFile)

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/flyhigao/session2obesidian/internal/bundle"
+	"github.com/flyhigao/session2obesidian/internal/hostinfo"
 	"github.com/flyhigao/session2obesidian/internal/platform"
 )
 
@@ -312,7 +313,15 @@ func (a *Agent) buildBundles(files []ScannedFile, slot, capturedAt string, full 
 	}
 	limits := bundle.DefaultLimits()
 	limits.MaxBundleBytes = cfg.MaxBundleBytes
-	hostname, _ := os.Hostname()
+	host := hostinfo.Detect()
+	hostname := host.Hostname
+	if hostname == "" {
+		hostname, _ = os.Hostname()
+	}
+	deviceName := strings.TrimSpace(cfg.DeviceName)
+	if deviceName == "" {
+		deviceName = host.DisplayName()
+	}
 
 	makeManifest := func(batch []ScannedFile, index, count int) bundle.Manifest {
 		used := map[string]bool{}
@@ -328,8 +337,10 @@ func (a *Agent) buildBundles(files []ScannedFile, slot, capturedAt string, full 
 		return bundle.Manifest{
 			SchemaVersion: bundle.SchemaVersion,
 			DeviceID:      cfg.DeviceID,
-			DeviceName:    cfg.DeviceName,
+			DeviceName:    deviceName,
 			Hostname:      hostname,
+			IPAddress:     host.IPAddress,
+			IPStatic:      host.IPStatic,
 			CapturedAt:    capturedAt,
 			Slot:          slot,
 			Timezone:      cfg.Timezone,

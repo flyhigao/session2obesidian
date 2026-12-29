@@ -252,7 +252,7 @@ var coreDefs = []coreDef{
 	{"docker", "Docker", "technology", nil},
 	{"linux", "Linux", "technology", nil},
 	{"obsidian", "Obsidian", "technology", nil},
-	{"data-sync", "数据同步", "topic", []string{"同步", "sync"}},
+	{"data-sync", "数据同步", "topic", nil},
 	{"graph-database", "图数据库", "topic", []string{"graph database"}},
 	{"neo4j", "Neo4j", "topic", []string{"neo4j"}},
 	{"rag", "RAG", "topic", []string{"retrieval augmented generation"}},

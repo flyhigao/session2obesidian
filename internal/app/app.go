@@ -280,6 +280,9 @@ type PrepareOptions struct {
 	// ExcludeMessages drops an inherited prefix from an explicitly granted Fork.
 	// The excluded text is never redacted into output, hashed, titled or stored.
 	ExcludeMessages int
+	// Retitle forces a fresh model-generated title even when the source or the
+	// stored session already has one. It is used by explicit retitle commands.
+	Retitle bool
 }
 
 // Prepare reads a source session, redacts every message in memory and computes
@@ -373,9 +376,14 @@ func (a *App) PrepareWithOptions(ref model.SessionRef, opts PrepareOptions) (*Pr
 		redact.MergeCounts(counts, titleRes.Counts)
 		title = strings.TrimSpace(titleRes.Text)
 	}
+	if opts.Retitle {
+		// Explicit retitle discards source/stored titles so the model can name the
+		// session from its full conversation.
+		title = ""
+	}
 	// Reuse the title already assigned to an archived session so re-scans and
 	// offline previews stay deterministic and never pay for another model call.
-	if title == "" && existing != nil {
+	if title == "" && existing != nil && !opts.Retitle {
 		if existingTitle := strings.TrimSpace(existing.Title); existingTitle != "" {
 			titleRes := engine.Text(existingTitle)
 			redact.MergeCounts(counts, titleRes.Counts)
@@ -383,11 +391,11 @@ func (a *App) PrepareWithOptions(ref model.SessionRef, opts PrepareOptions) (*Pr
 		}
 	}
 	if title == "" {
-		userMessages := firstUserMessagesForTitleWithEngine(titleRaw.Messages, titleUserMessageLimit, engine)
-		canCallModel := opts.AllowTitleModel && a.Cfg.TitleModel.Enabled() && len(userMessages) > 0 &&
+		conversation := conversationForTitleWithEngine(titleRaw.Messages, engine)
+		canCallModel := opts.AllowTitleModel && a.Cfg.TitleModel.Enabled() && len(conversation) > 0 &&
 			(opts.MinUserMessages <= 0 || countModelUserMessages(titleRaw.Messages) >= opts.MinUserMessages)
 		if canCallModel {
-			generated, terr := a.generateSessionTitle(userMessages)
+			generated, terr := a.generateSessionTitle(conversation)
 			if terr != nil {
 				return nil, terr
 			}

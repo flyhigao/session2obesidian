@@ -202,6 +202,50 @@ func (e *testEnv) packToBytes(deviceID, slot, runID string, files map[string]str
 	return gotName, buf.Bytes(), gotSHA
 }
 
+func TestIngestDeviceNameUsesHostnameAndStaticIP(t *testing.T) {
+	env := newTestEnv(t, "")
+	abs, _, _ := env.writeSource("a.jsonl", "hello\n")
+	manifest := bundle.Manifest{
+		SchemaVersion: bundle.SchemaVersion,
+		DeviceID:      "dev-1",
+		DeviceName:    "center-dev-1",
+		Hostname:      "lxd-ubu2204",
+		IPAddress:     "192.168.2.97",
+		IPStatic:      true,
+		CapturedAt:    "2026-12-29T12:00:00+08:00",
+		Slot:          "20261229T1200",
+		Timezone:      "Asia/Shanghai",
+		FullSnapshot:  true,
+		RunID:         "run-host-1",
+		BundleIndex:   1,
+		BundleCount:   1,
+		Sources:       []bundle.Source{{ID: "pi-main", Agent: "pi", RootHint: "/root/.pi/agent/sessions"}},
+	}
+	var buf bytes.Buffer
+	_, bsha, err := bundle.Pack(manifest, []bundle.FileInput{{SourceID: "pi-main", Agent: "pi", RelativePath: "a.jsonl", Path: abs}}, &buf, bundle.DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	name, err := bundle.BundleName(manifest.Slot, 1, bsha)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.putBundle("dev-1", name, buf.Bytes())
+	if sum, err := env.ing.Run(context.Background(), Options{}); err != nil || sum.Archived != 1 {
+		t.Fatalf("Run: %+v err=%v", sum, err)
+	}
+	dev, err := env.st.GetDevice("dev-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dev.DeviceName != "lxd-ubu2204-192.168.2.97" {
+		t.Fatalf("device name=%q want lxd-ubu2204-192.168.2.97", dev.DeviceName)
+	}
+	if _, err := env.st.GetIngestBatch("dev-1", bsha); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestConfigValidation(t *testing.T) {
 	env := newTestEnv(t, "")
 	if env.cfg.Schema != ConfigSchema || env.cfg.DeviceID != "center" {

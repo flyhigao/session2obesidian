@@ -12,7 +12,8 @@
   - `internal/center/`：物化 raw 视图、`process_jobs` 队列/重试、调用现有 `app` 扫描/脱敏/渲染/知识关联、`gitsync` 提交推送与远端对账恢复。
   - `internal/store/queue.go` 及中心存储方法：标题、增强、预算、人工决定、回填 run 持久化。
   - 配置兼容 `sources_roots: []`，LLM 未配置时完全离线。
-  - 真实部署验收：中心服务器配置 `/etc/s2o-server/config.yaml`，处理来自 `dev-1` 的真实 bundle（20 文件，sha256 `389cab08...`），生成 14 个新 session 笔记到 `/var/lib/s2o/vault/raw-sessions/center-server/`，成功推送到 `github.com/flyhigao/obsidian_1` `main`（commit `ef95bb6`，随后清理临时项目页 `91c0d3b`）；`s2o-server status --json` 显示 batch `processed`、job `succeeded`、20 raw files/blobs，再次 `run --once` 无重复处理。
+  - 真实部署验收：中心服务器配置 `/etc/s2o-server/config.yaml`，处理来自 `dev-1` 的真实 bundle（20 文件，sha256 `389cab08...`），生成 14 个新 session 笔记到 `/var/lib/s2o/vault/raw-sessions/<设备展示名>/`，成功推送到 `github.com/flyhigao/obsidian_1` `main`（commit `ef95bb6`，随后清理临时项目页 `91c0d3b`）；`s2o-server status --json` 显示 batch `processed`、job `succeeded`、20 raw files/blobs，再次 `run --once` 无重复处理。
+- 设备命名规则：agent bundle manifest 采集 `hostname`、`ip_address`、`ip_static`；非 DHCP 地址时设备展示名为 `<hostname>-<IP>`（如 `lxd-ubu2204-192.168.2.97`），DHCP 地址只用 hostname；中心配置可省略 `device_name` 自动生成。已迁移原 `raw-sessions/center-server/` 笔记与数据库路径。
   - 实测发现并修复两个旧 vault 迁移兼容问题：`validateRemoteState` 不再因远端旧版无管理块 raw 笔记阻塞推送；`RebuildProjectNote` 遇到未由当前 state DB 管理的旧项目页时保留而不覆盖（均补回归测试）。
   - 验证通过：`go test -count=1 ./...`、`go vet ./...`、`go build ./...`。
 - 下一步按 `PLAN.md` 进入 Phase 5：调度/部署文档、运维说明与全量回归（含 `go test -race ./...`）。
@@ -170,7 +171,7 @@ files/<按来源类型和相对路径组织的原始文件>
 
 - `schema_version`
 - `device_id`（agent 配置的稳定设备标识）
-- `device_name` / `hostname`（可选）
+- `device_name` / `hostname` / `ip_address` / `ip_static`（可选；非 DHCP 时展示名为 `<hostname>-<IP>`）
 - `agent`（如 `pi`、`dsh`、`extra:...`）
 - `captured_at`（RFC3339，含时区或明确 offset）
 - `slot`（如 `2026-12-29T12:00` / `2026-12-29T00:00`）

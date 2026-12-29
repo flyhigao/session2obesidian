@@ -17,6 +17,7 @@ import (
 
 	"github.com/flyhigao/session2obesidian/internal/bundle"
 	"github.com/flyhigao/session2obesidian/internal/config"
+	"github.com/flyhigao/session2obesidian/internal/hostinfo"
 )
 
 // ConfigSchema is the supported s2o-server config schema version.
@@ -195,6 +196,9 @@ func (c *Config) normalize(configDir string) error {
 		return fmt.Errorf("device_id: %w", err)
 	}
 	c.DeviceName = strings.TrimSpace(c.DeviceName)
+	if c.DeviceName == "" {
+		c.DeviceName = hostinfo.CurrentDisplayName()
+	}
 	c.Timezone = strings.TrimSpace(c.Timezone)
 	if c.Timezone == "" {
 		return errors.New("timezone is required")

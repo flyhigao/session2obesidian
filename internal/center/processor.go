@@ -193,7 +193,17 @@ func (p *Processor) ProcessDevice(ctx context.Context, deviceID string) (*Device
 	if err != nil {
 		return nil, err
 	}
-	appCfg, err := BuildAppConfig(p.cfg, deviceID, mat.ExtraSources)
+	deviceName := ""
+	if dev, derr := p.st.GetDevice(deviceID); derr == nil && dev != nil {
+		deviceName = strings.TrimSpace(dev.DeviceName)
+	}
+	if deviceName == "" {
+		deviceName = strings.TrimSpace(p.cfg.DeviceName)
+	}
+	if deviceName == "" {
+		deviceName = deviceID
+	}
+	appCfg, err := BuildAppConfigForDevice(p.cfg, deviceID, deviceName, mat.ExtraSources)
 	if err != nil {
 		return nil, err
 	}
@@ -227,6 +237,46 @@ func (p *Processor) ProcessDevice(ctx context.Context, deviceID string) (*Device
 	res.Sync = syncRes
 	res.Published = syncRes != nil && (syncRes.Pushed || syncRes.Committed || syncRes.Status == "pushed" || syncRes.Status == "committed")
 	return res, nil
+}
+
+// RetitleDeviceSession regenerates one session title using the configured title
+// model, re-renders its managed note, and publishes through the normal sync path.
+func (p *Processor) RetitleDeviceSession(ctx context.Context, deviceID, key string) (*app.RetitleResult, *app.SyncResult, error) {
+	mat, err := MaterializeDevice(ctx, p.cfg, p.st, deviceID)
+	if err != nil {
+		return nil, nil, err
+	}
+	deviceName := ""
+	if dev, derr := p.st.GetDevice(deviceID); derr == nil && dev != nil {
+		deviceName = strings.TrimSpace(dev.DeviceName)
+	}
+	if deviceName == "" {
+		deviceName = strings.TrimSpace(p.cfg.DeviceName)
+	}
+	if deviceName == "" {
+		deviceName = deviceID
+	}
+	appCfg, err := BuildAppConfigForDevice(p.cfg, deviceID, deviceName, mat.ExtraSources)
+	if err != nil {
+		return nil, nil, err
+	}
+	a, err := app.OpenWithStore(appCfg, p.cfg.StateDB, p.st)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer a.Close()
+	res, err := a.RetitleSession(key)
+	if err != nil {
+		return nil, nil, err
+	}
+	syncRes, serr := a.Sync(ctx, fmt.Sprintf("s2o-server retitle %s %s", deviceID, res.SourceID))
+	if serr != nil {
+		if strings.Contains(serr.Error(), "no managed notes to sync") {
+			return res, nil, nil
+		}
+		return res, syncRes, fmt.Errorf("sync: %w", serr)
+	}
+	return res, syncRes, nil
 }
 
 // ProcessBatch explicitly materializes and processes one ingest batch. It is

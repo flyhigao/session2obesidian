@@ -44,6 +44,8 @@ func run(args []string) int {
 		code = cmdScan(rest)
 	case "history":
 		code = cmdHistory(rest)
+	case "retitle":
+		code = cmdRetitle(rest)
 	case "override":
 		code = cmdOverride(rest)
 	case "sync":
@@ -82,6 +84,7 @@ Usage:
   s2o scan [--preview] [--scheduled] [--strict] [--config <path>] [--json]
   s2o history preview --session <id> [--config <path>] [--json]
   s2o history approve --session <id> [--config <path>] [--json]
+  s2o retitle --session <id> [--config <path>] [--json]
   s2o override --session <id> --message <id|seq> [--action exclude|include|clear] [--reason text]
                [--config <path>] [--json]
   s2o override --session <id> --concept <concept-id> [--action include|exclude|clear] [--reason text]
@@ -107,7 +110,7 @@ Usage:
   s2o status [--config <path>] [--json]
 
 init options:
-  --name <device-name>       Device name (default: hostname)
+  --name <device-name>       Device name (default: hostname[-<static-ip>])
   --timezone <IANA-zone>     Timezone (default: auto-detected)
   --vault-repo <path>        Alias for --vault
   --raw-dir <relative-path>  Raw notes directory inside vault (default: raw-sessions)
@@ -447,6 +450,49 @@ func cmdScan(args []string) int {
 	}
 	if preview {
 		fmt.Printf("Preview only: no notes, database rows, commits or network operations were changed.\n")
+	}
+	return 0
+}
+
+func cmdRetitle(args []string) int {
+	am, err := parseArgs(args, []string{"config", "session"}, []string{"json", "help"})
+	if err != nil {
+		return failf("%v", err)
+	}
+	if am.boolean("help") {
+		printHelp()
+		return 0
+	}
+	key := am.get("session")
+	if key == "" && len(am.pos) > 0 {
+		key = am.pos[0]
+	}
+	if key == "" {
+		return failf("retitle requires --session <id>")
+	}
+	cfgPath, err := app.ConfigPath(am.get("config"))
+	if err != nil {
+		return failf("%v", err)
+	}
+	a, err := app.Open(cfgPath)
+	if err != nil {
+		return failf("%v", err)
+	}
+	defer a.Close()
+	res, err := a.RetitleSession(key)
+	if err != nil {
+		return failErr(err)
+	}
+	if am.boolean("json") {
+		emitJSON(res)
+		return 0
+	}
+	fmt.Printf("Retitled session %d (%s/%s)\n", res.SessionID, res.Agent, res.SourceID)
+	fmt.Printf("  old_title: %s\n", res.OldTitle)
+	fmt.Printf("  new_title: %s\n", res.NewTitle)
+	fmt.Printf("  raw_note:  %s (changed=%t)\n", res.RawPath, res.Changed)
+	if res.ProjectNotePath != "" {
+		fmt.Printf("  project_note: %s (changed=%t)\n", res.ProjectNotePath, res.ProjectNoteChanged)
 	}
 	return 0
 }

@@ -688,7 +688,7 @@ func TestScanCollidingShortIDsGetDistinctPaths(t *testing.T) {
 	}
 }
 
-func TestScanGeneratesTitleWithModelFromFirstFiveUserMessages(t *testing.T) {
+func TestScanGeneratesTitleWithModelFromFullConversation(t *testing.T) {
 	e := setupRegressionEnv(t)
 	a := e.initApp(t)
 	a.Close()
@@ -797,13 +797,13 @@ func TestScanGeneratesTitleWithModelFromFirstFiveUserMessages(t *testing.T) {
 	if !strings.Contains(sentUser, "[REDACTED:API_KEY]") || strings.Contains(sentUser, "sk-aaaaaaaaaaaaaaaaaaaaaaaa") {
 		t.Fatalf("title request was not redacted: %q", sentUser)
 	}
-	for i := 2; i <= 5; i++ {
+	for i := 2; i <= 6; i++ {
 		if !strings.Contains(sentUser, fmt.Sprintf("user message %d", i)) {
 			t.Fatalf("title request missing user message %d: %q", i, sentUser)
 		}
 	}
-	if strings.Contains(sentUser, "user message 6") || strings.Contains(sentUser, "assistant reply") {
-		t.Fatalf("title request must contain only first five user messages: %q", sentUser)
+	if !strings.Contains(sentUser, "assistant reply should not be sent") {
+		t.Fatalf("title request must include assistant context: %q", sentUser)
 	}
 
 	sess, err := reopened.Store.GetSessionBySource("pi", sessionID)
