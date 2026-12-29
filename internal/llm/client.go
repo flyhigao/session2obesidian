@@ -22,12 +22,14 @@ const (
 	DefaultTimeout   = 30 * time.Second
 	maxTitleRunes    = 60
 	maxResponseBytes = 1 << 20
-	// maxTitleConversationRunes bounds the full conversation excerpt sent to
-	// the title model so long transcripts stay within context and cost limits.
-	maxTitleConversationRunes = 12000
+	// maxTitleConversationRunes is the hard per-call input budget for title
+	// generation. Titles only need a small representative excerpt, so keep it
+	// tight enough that one call costs roughly 1K tokens instead of the whole
+	// transcript.
+	maxTitleConversationRunes = 1500
 	// maxTitleMessageRunes keeps one pasted document or tool output from
 	// dominating the excerpt.
-	maxTitleMessageRunes = 700
+	maxTitleMessageRunes = 400
 )
 
 const systemPrompt = `你是会话标题提炼助手。请根据同一条会话的完整对话记录（包含用户和助手消息），提炼一个简洁、具体、可读的会话标题。
@@ -163,7 +165,7 @@ func (c *Client) SummarizeConversationTitle(ctx context.Context, conversation []
 			{Role: "user", Content: redact.Text(input.String()).Text},
 		},
 		Temperature: 0.2,
-		MaxTokens:   512,
+		MaxTokens:   128,
 	}
 	body, err := json.Marshal(reqBody)
 	if err != nil {

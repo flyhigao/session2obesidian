@@ -61,6 +61,37 @@ func TestSummarizeSessionTitleRequestAndSanitize(t *testing.T) {
 	}
 }
 
+func TestTitleRequestIsBudgeted(t *testing.T) {
+	var got chatRequest
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(body, &got)
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"测试标题"}}]}`)
+	}))
+	defer srv.Close()
+	conv := make([]ConversationMessage, 0, 20)
+	for i := 0; i < 20; i++ {
+		role := "user"
+		if i%2 == 1 {
+			role = "assistant"
+		}
+		conv = append(conv, ConversationMessage{Role: role, Text: strings.Repeat("很长的一段对话内容", 100)})
+	}
+	client := NewClient(srv.URL, "gpt-test", "key", 5*time.Second, false)
+	if _, err := client.SummarizeConversationTitle(context.Background(), conv); err != nil {
+		t.Fatalf("SummarizeConversationTitle: %v", err)
+	}
+	if len(got.Messages) != 2 {
+		t.Fatalf("messages=%d", len(got.Messages))
+	}
+	if n := len([]rune(got.Messages[1].Content)); n > maxTitleConversationRunes+500 {
+		t.Fatalf("title request too large: %d runes", n)
+	}
+	if got.MaxTokens > 128 {
+		t.Fatalf("max_tokens=%d, want <=128", got.MaxTokens)
+	}
+}
+
 func TestSummarizeSessionTitleErrors(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
