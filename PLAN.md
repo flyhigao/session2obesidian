@@ -358,12 +358,12 @@ limits:
 3. [x] fake WebDAV 测试 PUT→MOVE、认证失败不重试、网络重试、MOVE 成功后才更新游标、增量/全量、同 slot 跳过、多 bundle 拆分、单文件超限失败、游标损坏/丢失全量重传、无变化跳过、`--dry-run` 不写状态、不读取符号链接越界；跨平台交叉编译已验证 Linux/macOS/Windows。
 4. [x] 验收：`go test ./internal/agent ./internal/bundle ./internal/platform`、`go test -race ...`、`go vet ./...`、三平台 `GOOS` 构建通过；生成包能被 `internal/bundle` 解包校验。
 
-### Phase 3：服务器接收与原始归档
+### Phase 3：服务器接收与原始归档（已完成 2026-12-29）
 
-1. 新增 `internal/ingest`、store 表/方法、`cmd/s2o-server ingest`。
-2. 扫描 inbox（忽略 `.part`）、安全解包、blob 归档、最新视图、幂等、重复上传、失败 quarantine、inbox 清理、审计记录。
-3. 测试：设备隔离路径校验、非法 manifest/路径/炸弹拒绝、重复上传不重复入库、半包忽略、配额/大小超限、归档失败不删 inbox、崩溃重跑幂等。
-4. 验收：用 Agent 真实生成的 tar.gz 在本地目录/现有 dufs inbox 完成端到端 ingest。
+1. [x] 新增 `internal/ingest`、store 表/方法、`cmd/s2o-server ingest`。
+2. [x] 扫描 inbox（忽略 `.part`）、安全解包、blob 归档、最新视图、幂等、重复上传、失败 quarantine、inbox 清理、审计记录。
+3. [x] 测试：设备隔离路径校验、非法 manifest/路径/炸弹拒绝、重复上传不重复入库、半包忽略、配额/大小超限、归档失败不删 inbox、崩溃重跑幂等（`internal/ingest/ingest_test.go`、`internal/store/center_test.go`、`cmd/s2o-server/main_test.go`）。
+4. [x] 验收：用 Agent 真实生成的 tar.gz（20 文件，sha256 `389cab08...`）在本地 inbox 完成端到端 ingest，归档 20 文件/20 blobs/1 pending job，quarantine 0。
 
 ### Phase 4：中央加工与 Git 发布
 

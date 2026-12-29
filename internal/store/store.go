@@ -347,7 +347,64 @@ func (s *Store) migrate() error {
 			updated_at TEXT NOT NULL
 		);`,
 		`CREATE TABLE IF NOT EXISTS schema_info (key TEXT PRIMARY KEY, value TEXT NOT NULL);`,
-		`INSERT INTO schema_info(key, value) VALUES ('version', '3') ON CONFLICT(key) DO UPDATE SET value=excluded.value;`,
+		`CREATE TABLE IF NOT EXISTS ingest_batches (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			device_id TEXT NOT NULL,
+			bundle_sha256 TEXT NOT NULL,
+			slot TEXT NOT NULL DEFAULT '',
+			captured_at TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL,
+			archive_path TEXT NOT NULL DEFAULT '',
+			manifest_json TEXT NOT NULL DEFAULT '',
+			error TEXT NOT NULL DEFAULT '',
+			file_count INTEGER NOT NULL DEFAULT 0,
+			received_at TEXT NOT NULL,
+			processed_at TEXT NOT NULL DEFAULT '',
+			UNIQUE(device_id, bundle_sha256)
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_ingest_batches_device_status ON ingest_batches(device_id, status);`,
+		`CREATE TABLE IF NOT EXISTS raw_files (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			device_id TEXT NOT NULL,
+			source_id TEXT NOT NULL,
+			agent TEXT NOT NULL,
+			relative_path TEXT NOT NULL,
+			sha256 TEXT NOT NULL,
+			size INTEGER NOT NULL,
+			latest_batch_id INTEGER NOT NULL DEFAULT 0,
+			updated_at TEXT NOT NULL,
+			UNIQUE(device_id, source_id, relative_path)
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_raw_files_sha ON raw_files(sha256);`,
+		`CREATE TABLE IF NOT EXISTS raw_blobs (
+			sha256 TEXT PRIMARY KEY,
+			size INTEGER NOT NULL,
+			path TEXT NOT NULL,
+			created_at TEXT NOT NULL
+		);`,
+		`CREATE TABLE IF NOT EXISTS process_jobs (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			kind TEXT NOT NULL,
+			device_id TEXT NOT NULL,
+			batch_id INTEGER NOT NULL,
+			status TEXT NOT NULL,
+			attempts INTEGER NOT NULL DEFAULT 0,
+			next_retry_at TEXT NOT NULL DEFAULT '',
+			error TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL,
+			UNIQUE(kind, batch_id)
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_process_jobs_status ON process_jobs(status, next_retry_at);`,
+		`CREATE TABLE IF NOT EXISTS devices (
+			device_id TEXT PRIMARY KEY,
+			device_name TEXT NOT NULL DEFAULT '',
+			last_seen_at TEXT NOT NULL DEFAULT '',
+			last_slot TEXT NOT NULL DEFAULT '',
+			last_bundle_sha256 TEXT NOT NULL DEFAULT '',
+			updated_at TEXT NOT NULL
+		);`,
+		`INSERT INTO schema_info(key, value) VALUES ('version', '4') ON CONFLICT(key) DO UPDATE SET value=excluded.value;`,
 	}
 	for _, q := range stmts {
 		if _, err := s.db.Exec(q); err != nil {
