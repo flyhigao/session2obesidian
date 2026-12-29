@@ -745,7 +745,7 @@ func TestScanGeneratesTitleWithModelFromFullConversation(t *testing.T) {
 	created := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	sessionID := "01b3b3b3-0000-7000-8000-000000000001"
 	var msgs []piMsg
-	for i := 1; i <= 6; i++ {
+	for i := 1; i <= 25; i++ {
 		text := fmt.Sprintf("user message %d", i)
 		if i == 1 {
 			text = "use key sk-aaaaaaaaaaaaaaaaaaaaaaaa please fix the title"
@@ -797,13 +797,26 @@ func TestScanGeneratesTitleWithModelFromFullConversation(t *testing.T) {
 	if !strings.Contains(sentUser, "[REDACTED:API_KEY]") || strings.Contains(sentUser, "sk-aaaaaaaaaaaaaaaaaaaaaaaa") {
 		t.Fatalf("title request was not redacted: %q", sentUser)
 	}
-	for i := 2; i <= 6; i++ {
-		if !strings.Contains(sentUser, fmt.Sprintf("user message %d", i)) {
-			t.Fatalf("title request missing user message %d: %q", i, sentUser)
+	for i := 2; i <= 10; i++ {
+		if !strings.Contains(sentUser, fmt.Sprintf("user message %d\n", i)) {
+			t.Fatalf("title request missing leading user message %d: %q", i, sentUser)
 		}
 	}
-	if !strings.Contains(sentUser, "assistant reply should not be sent") {
-		t.Fatalf("title request must include assistant context: %q", sentUser)
+	for i := 16; i <= 25; i++ {
+		if !strings.Contains(sentUser, fmt.Sprintf("user message %d\n", i)) {
+			t.Fatalf("title request missing trailing user message %d: %q", i, sentUser)
+		}
+	}
+	for i := 11; i <= 15; i++ {
+		if strings.Contains(sentUser, fmt.Sprintf("user message %d", i)) {
+			t.Fatalf("title request should omit middle user message %d: %q", i, sentUser)
+		}
+	}
+	if strings.Contains(sentUser, "assistant reply should not be sent") {
+		t.Fatalf("title request must not include assistant messages: %q", sentUser)
+	}
+	if strings.Count(sentUser, "user message 10\n") != 1 {
+		t.Fatalf("title request duplicated a user message: %q", sentUser)
 	}
 
 	sess, err := reopened.Store.GetSessionBySource("pi", sessionID)

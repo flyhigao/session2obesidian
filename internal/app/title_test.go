@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -30,5 +31,42 @@ func TestFirstUserMessagesForTitle(t *testing.T) {
 	}
 	if strings.Contains(joined, "assistant text") || strings.Contains(joined, "sixth") || strings.Contains(joined, "sk-aaaaaaaaaaaaaaaaaaaa") {
 		t.Fatalf("unexpected content in %q", joined)
+	}
+}
+
+func TestConversationForTitleSelectsFirstAndLastTenUsers(t *testing.T) {
+	msgs := make([]model.Message, 0, 52)
+	for i := 1; i <= 25; i++ {
+		msgs = append(msgs,
+			model.Message{ID: fmt.Sprintf("u%d", i), Role: "user", Text: fmt.Sprintf("user-%02d", i)},
+			model.Message{ID: fmt.Sprintf("a%d", i), Role: "assistant", Text: "assistant-ignored"},
+		)
+	}
+	got := conversationForTitleWithEngine(msgs, nil)
+	if len(got) != 20 {
+		t.Fatalf("got %d messages, want 20: %#v", len(got), got)
+	}
+	for i, m := range got {
+		if m.Role != "user" {
+			t.Fatalf("got role %q at %d", m.Role, i)
+		}
+		want := fmt.Sprintf("user-%02d", i+1)
+		if i >= 10 {
+			want = fmt.Sprintf("user-%02d", i+6)
+		}
+		if m.Text != want {
+			t.Fatalf("message %d = %q, want %q", i, m.Text, want)
+		}
+	}
+	overlap := conversationForTitleWithEngine(msgs[:30], nil) // 15 user messages
+	if len(overlap) != 15 {
+		t.Fatalf("overlap selection got %d, want 15", len(overlap))
+	}
+	seen := map[string]bool{}
+	for _, m := range overlap {
+		if seen[m.Text] {
+			t.Fatalf("duplicate selected message %q", m.Text)
+		}
+		seen[m.Text] = true
 	}
 }

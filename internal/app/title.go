@@ -47,25 +47,45 @@ func firstUserMessagesForTitleWithEngine(messages []model.Message, limit int, en
 	return out
 }
 
-// conversationForTitleWithEngine returns every non-empty user/assistant message
-// in order, redacted with the active rules engine. Title generation uses the
-// full conversation so the model can see what the session ultimately worked on
-// instead of guessing from the first pasted URL or document.
+// conversationForTitleWithEngine selects the user's key inputs: the first 10
+// and the last 10 non-empty user messages, in original order and without
+// duplicates when there are 20 or fewer. Assistant messages are not sent.
 func conversationForTitleWithEngine(messages []model.Message, engine *redact.Engine) []llm.ConversationMessage {
 	if engine == nil {
 		engine = redact.DefaultEngine()
 	}
-	out := make([]llm.ConversationMessage, 0, len(messages))
+	users := make([]string, 0, len(messages))
 	for _, m := range messages {
-		role := strings.ToLower(strings.TrimSpace(m.Role))
-		if role != "user" && role != "assistant" {
+		if !strings.EqualFold(strings.TrimSpace(m.Role), "user") {
 			continue
 		}
 		text := strings.TrimSpace(engine.Text(m.Text).Text)
-		if text == "" {
+		if text != "" {
+			users = append(users, text)
+		}
+	}
+	indices := make([]int, 0, 20)
+	if len(users) <= 20 {
+		for i := range users {
+			indices = append(indices, i)
+		}
+	} else {
+		for i := 0; i < 10; i++ {
+			indices = append(indices, i)
+		}
+		for i := len(users) - 10; i < len(users); i++ {
+			indices = append(indices, i)
+		}
+	}
+	out := make([]llm.ConversationMessage, 0, len(indices))
+	seen := make(map[string]bool, len(indices))
+	for _, i := range indices {
+		text := users[i]
+		if seen[text] {
 			continue
 		}
-		out = append(out, llm.ConversationMessage{Role: role, Text: text})
+		seen[text] = true
+		out = append(out, llm.ConversationMessage{Role: "user", Text: text})
 	}
 	return out
 }

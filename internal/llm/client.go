@@ -22,17 +22,16 @@ const (
 	DefaultTimeout   = 30 * time.Second
 	maxTitleRunes    = 60
 	maxResponseBytes = 1 << 20
-	// maxTitleConversationRunes is the hard per-call input budget for title
-	// generation. Titles only need a small representative excerpt, so keep it
-	// tight enough that one call costs roughly 1K tokens instead of the whole
-	// transcript.
-	maxTitleConversationRunes = 1500
+	// maxTitleConversationRunes bounds the per-call input budget for title
+	// generation. The app selects at most 20 user messages (first 10 + last
+	// 10), and each message is capped so one title call stays small.
+	maxTitleConversationRunes = 4500
 	// maxTitleMessageRunes keeps one pasted document or tool output from
 	// dominating the excerpt.
-	maxTitleMessageRunes = 400
+	maxTitleMessageRunes = 200
 )
 
-const systemPrompt = `你是会话标题提炼助手。请根据同一条会话的完整对话记录（包含用户和助手消息），提炼一个简洁、具体、可读的会话标题。
+const systemPrompt = `你是会话标题提炼助手。请根据同一条会话中用户的关键输入（开头和结尾各最多 10 条用户消息），提炼一个简洁、具体、可读的会话标题。
 要求：
 1. 只输出标题本身，不要解释、编号、引号、Markdown 标题符号或句末标点。
 2. 使用对话的主要语言，尽量不超过 30 个汉字（英文可适当放宽）。
