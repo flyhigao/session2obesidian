@@ -1,0 +1,28 @@
+# s2o-agent configuration example.
+# Copy this file to the agent config path and replace all example values.
+# Linux/macOS default: ~/.config/s2o-agent/config.yaml
+# Windows default: %APPDATA%\s2o-agent\config.yaml (or pass --config).
+schema: 1
+device_id: dev-1
+# Optional. If omitted, the center derives a display name from hostname/IP.
+# device_name: my-device
+timezone: Asia/Shanghai
+webdav_url: https://s2o.example.com/dav/
+username: dev-1
+
+# Use exactly one of token_file or token_env. Do not put the token in this file.
+token_file: /home/you/.config/s2o-agent/token
+# token_env: S2O_AGENT_TOKEN
+
+# Optional overrides. Defaults are in the user config directory.
+# state_file: ~/.config/s2o-agent/state.json
+# cache_dir: ~/.config/s2o-agent/bundles
+# max_bundle_bytes: 33554432
+
+sources:
+  - id: pi-main
+    agent: pi
+    root: /home/you/.pi/agent
+  - id: dsh-main
+    agent: dsh
+    root: /home/you/.local/share/dsh

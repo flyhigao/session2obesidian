@@ -50,6 +50,26 @@ chmod 0750 /var/lib/s2o
 
 ### 2.2 安装与启动 systemd 服务
 
+推荐使用仓库脚本 [`scripts/deploy-center.sh`](../scripts/deploy-center.sh) 构建并部署/更新服务（已有生产主机也可安全重复执行）：
+
+```bash
+# 前置：配置、token、s2o 的 Git SSH key 已按 2.1/2.3 准备好；脚本不会生成或覆盖这些文件
+sudo scripts/deploy-center.sh --dry-run     # 只打印将执行的操作，并校验当前配置
+sudo scripts/deploy-center.sh               # 构建、安装并重启 s2o-server，安装/重载 nginx
+sudo scripts/deploy-center.sh --skip-nginx  # 不管理 nginx 的主机
+```
+
+脚本行为：
+
+- 需要 root、`python3`（PyYAML）、`install`、`systemctl`、`runuser`；从零构建还需要 Go；nginx 步骤需要 Docker 且容器 `webgate` 正在运行（可用 `--nginx-container` 改名或 `--skip-nginx` 跳过）。
+- 读取 `-c/--config`（默认 `/etc/s2o-server/config.yaml`）中的 `serve_root`、`archive_dir`、`quarantine_dir`、`work_dir`、`state_db`、`vault_repo`，创建缺失目录并把数据目录权限设为 `s2o:s2o 0750`；配置目录为 `root:s2o 0750`，配置文件为 `root:s2o 0640`；缺失 `install_id` 时自动生成 32 位十六进制标识（不覆盖已有文件）。
+- 如缺少 `s2o` 系统用户/组会自动创建；支持 `--bin PATH` 安装已有二进制（默认执行 `go build -trimpath -ldflags="-s -w"`），安装前以 `s2o` 用户运行 `config-check` 校验配置。
+- 安装 `/usr/local/bin/s2o-server` 与 `/etc/systemd/system/s2o-server.service`（自定义 `--config` 时替换 unit 中的配置路径），执行 `daemon-reload`、`enable`、`restart` 并确认服务为 active；`--no-restart` 可跳过重启。
+- 安装 [`deploy/nginx/s2o-webdav.conf`](nginx/s2o-webdav.conf) 到 `/srv/nginx/conf.d/s2o-webdav.conf`（可用 `--nginx-dest` 修改），执行 `nginx -t` 与 reload；失败时恢复旧配置。
+- 检查 `/etc/frp/frpc.toml`（可用 `S2O_FRPC_CONFIG` 指定）中 `s2o_webdav` 是否指向 `localPort = 80`，不匹配仅警告。
+
+手动部署步骤（脚本的等价操作）：
+
 ```bash
 go build -trimpath -o /usr/local/bin/s2o-server ./cmd/s2o-server
 install -m 0644 deploy/systemd/s2o-server.service /etc/systemd/system/s2o-server.service
@@ -156,16 +176,21 @@ systemctl status frpc.service
 推荐使用发布脚本在仓库根目录一次生成所有平台可执行文件、压缩包和 `SHA256SUMS`：
 
 ```bash
-scripts/build-agent-release.sh
-# 输出目录：dist/release/（被 .gitignore 忽略）
+scripts/build-agent-release.sh --version 0.1.0
+# 输出目录：dist/release/（被 .gitignore 忽略；--out-dir 可改）
+# 只构建部分平台：--targets linux/amd64,darwin/arm64,windows/amd64
 ```
+
+- 版本号通过 `-X main.version=...` 注入二进制，并写入包内 `VERSION`；未传 `--version` 时依次取 `$S2O_AGENT_VERSION`、`git describe --tags --always --dirty`，否则为 `dev`。
+- 每个压缩包顶层目录为 `s2o-agent-<os>-<arch>/`，包含二进制、`config.example.yaml`（来自 [`deploy/agent/config.example.yaml`](agent/config.example.yaml)）、`README.txt`（来自 [`deploy/agent/README.txt`](agent/README.txt)）和 `VERSION` 模板/文件。
+- `windows` 压缩包内为 `s2o-agent.exe`，`darwin/linux` 压缩包内为 `s2o-agent`；同时把原始二进制复制到输出目录并生成排序后的 `SHA256SUMS`，脚本会自动校验。
 
 关键产物：
 
 - `s2o-agent-windows-amd64.exe` / `s2o-agent-windows-amd64.zip`：Win64（x86_64）
 - `s2o-agent-darwin-arm64` / `.tar.gz`：Apple Silicon Mac mini（M 系列）
 - `s2o-agent-darwin-amd64` / `.tar.gz`：Intel Mac mini / Intel Mac
-- 同时生成 Linux amd64/arm64、Windows arm64 及 `SHA256SUMS`；`windows` 压缩包内为 `s2o-agent.exe`，`darwin/linux` 压缩包内为 `s2o-agent`。
+- 同时生成 Linux amd64/arm64、Windows arm64 及 `SHA256SUMS`。
 
 等价的单独交叉编译命令（按设备平台选择）：
 
@@ -185,7 +210,7 @@ macOS 首次运行需 `chmod +x s2o-agent`；若从浏览器下载被 Gatekeeper
 
 ### 3.2 设备配置与 token
 
- Agent 配置默认位置为 `$S2O_AGENT_CONFIG` 或 `$XDG_CONFIG_HOME/s2o-agent/config.yaml`（Linux 常为 `~/.config/s2o-agent/config.yaml`；macOS/Windows 按各自 XDG/用户目录规则）。最小示例：
+ Agent 配置默认位置为 `$S2O_AGENT_CONFIG` 或 `$XDG_CONFIG_HOME/s2o-agent/config.yaml`（Linux 常为 `~/.config/s2o-agent/config.yaml`，Windows 为 `%APPDATA%\s2o-agent\config.yaml`；macOS 按 `os.UserConfigDir()` 规则）。发布包内的 `config.example.yaml` 与 [`deploy/agent/config.example.yaml`](agent/config.example.yaml) 相同，可复制后修改。最小示例：
 
 ```yaml
 schema: 1
@@ -254,11 +279,11 @@ macOS 使用 `~/Library/LaunchAgents/com.flyhigao.session2obesidian.plist` 并�
 **Windows（Task Scheduler）**
 
 ```powershell
-s2o-agent.exe schedule install --config "$env:USERPROFILE\.config\s2o-agent\config.yaml" --interval 5
-s2o-agent.exe schedule install --config "$env:USERPROFILE\.config\s2o-agent\config.yaml" --interval 5 --apply
-s2o-agent.exe schedule status --config "$env:USERPROFILE\.config\s2o-agent\config.yaml"
+s2o-agent.exe schedule install --config "$env:APPDATA\s2o-agent\config.yaml" --interval 5
+s2o-agent.exe schedule install --config "$env:APPDATA\s2o-agent\config.yaml" --interval 5 --apply
+s2o-agent.exe schedule status --config "$env:APPDATA\s2o-agent\config.yaml"
 # 卸载
-s2o-agent.exe schedule uninstall --config "$env:USERPROFILE\.config\s2o-agent\config.yaml" --apply
+s2o-agent.exe schedule uninstall --config "$env:APPDATA\s2o-agent\config.yaml" --apply
 ```
 
 Windows 创建计划任务 `\S2O\Session2Obsidian`；使用当前用户上下文（如未登录运行时需在任务计划程序中确认运行账户/存储密码）。所有平台均可加 `--json` 做自动化集成。

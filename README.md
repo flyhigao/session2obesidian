@@ -79,7 +79,7 @@ Session2Obsidian 是一套面向 AI Coding Session 的采集、清洗、归档�
 
 - Go **1.25.5+**
 - Git（Vault 同步需要）
-- 可选：SQLite 无需单独安装，项目使用纯 Go 实现；`scripts/backup-center.sh` 与发布打包脚本需要 `python3`
+- 可选：SQLite 无需单独安装，项目使用纯 Go 实现；`scripts/backup-center.sh`、`scripts/build-agent-release.sh` 与 `scripts/deploy-center.sh` 需要 `python3`（部署脚本解析配置还需 PyYAML；nginx reload 需要 Docker）
 
 ## 构建与验证
 
@@ -96,12 +96,15 @@ go vet ./...
 Agent 多平台发布包：
 
 ```bash
-scripts/build-agent-release.sh
-# 输出：dist/release/
+scripts/build-agent-release.sh --version 0.1.0
+# 默认版本也可来自 S2O_AGENT_VERSION 或 git describe；输出到 dist/release/
+# 可用 --out-dir DIR、--targets linux/amd64,darwin/arm64,windows/amd64 指定子集
+# 输出：
 #   s2o-agent-windows-amd64.exe / .zip          Win64
 #   s2o-agent-darwin-arm64 / .tar.gz            Apple Silicon Mac mini
 #   s2o-agent-darwin-amd64 / .tar.gz            Intel Mac
 #   s2o-agent-linux-amd64/arm64、Windows arm64 及 SHA256SUMS
+# 压缩包内包含二进制、config.example.yaml、README.txt、VERSION；脚本生成并校验 SHA256SUMS
 ```
 
 ## 快速开始
@@ -130,7 +133,13 @@ bin/s2o sync
 ### 2. 中心服务器模式
 
 ```bash
-# 配置校验
+# 先按 deploy/README.md 准备 /etc/s2o-server/config.yaml、token 与 s2o 的 Git SSH key
+# 本机部署/更新：构建、权限、systemd、nginx 一条命令完成（脚本不会生成或覆盖配置/密钥）
+sudo scripts/deploy-center.sh --dry-run
+sudo scripts/deploy-center.sh
+# 不使用 webgate/nginx：sudo scripts/deploy-center.sh --skip-nginx
+
+# 手动配置校验
 bin/s2o-server config-check --config /etc/s2o-server/config.yaml
 
 # 单次或常驻循环（systemd 推荐使用 run）
@@ -147,18 +156,28 @@ bin/s2o-server tags rebuild --config /etc/s2o-server/config.yaml --all
 
 ### 3. 设备端 Agent
 
-```bash
-# 先判断当前设备架构，再使用 dist/release/ 下对应二进制
-bin/s2o-agent version
+发布包已包含 `config.example.yaml`、`README.txt` 与 `VERSION`：
 
-# 配置示例：~/.config/s2o-agent/config.yaml
-bin/s2o-agent config-check --config ~/.config/s2o-agent/config.yaml
-bin/s2o-agent run --config ~/.config/s2o-agent/config.yaml --dry-run
+```bash
+# 示例：Linux/macOS 解压后安装到稳定路径（Windows 使用对应 .zip）
+tar -xzf s2o-agent-darwin-arm64.tar.gz
+cd s2o-agent-darwin-arm64
+chmod +x s2o-agent
+sudo install -m 0755 s2o-agent /usr/local/bin/s2o-agent
+mkdir -p ~/.config/s2o-agent
+cp config.example.yaml ~/.config/s2o-agent/config.yaml
+
+# 先判断当前设备架构与版本
+s2o-agent version
+
+# 编辑 ~/.config/s2o-agent/config.yaml（Windows 默认 %APPDATA%\s2o-agent\config.yaml）
+s2o-agent config-check --config ~/.config/s2o-agent/config.yaml
+s2o-agent run --config ~/.config/s2o-agent/config.yaml --dry-run
 
 # 调度安装默认 dry-run，确认后加 --apply
-bin/s2o-agent schedule install --config ~/.config/s2o-agent/config.yaml --interval 5
-bin/s2o-agent schedule install --config ~/.config/s2o-agent/config.yaml --interval 5 --apply
-bin/s2o-agent schedule status  --config ~/.config/s2o-agent/config.yaml --json
+s2o-agent schedule install --config ~/.config/s2o-agent/config.yaml --interval 5
+s2o-agent schedule install --config ~/.config/s2o-agent/config.yaml --interval 5 --apply
+s2o-agent schedule status  --config ~/.config/s2o-agent/config.yaml --json
 ```
 
 设备 Agent 配置示例：
