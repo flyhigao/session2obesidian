@@ -153,17 +153,33 @@ systemctl status frpc.service
 
 ### 3.1 构建
 
-在仓库根目录交叉编译（按设备平台选择）：
+推荐使用发布脚本在仓库根目录一次生成所有平台可执行文件、压缩包和 `SHA256SUMS`：
+
+```bash
+scripts/build-agent-release.sh
+# 输出目录：dist/release/（被 .gitignore 忽略）
+```
+
+关键产物：
+
+- `s2o-agent-windows-amd64.exe` / `s2o-agent-windows-amd64.zip`：Win64（x86_64）
+- `s2o-agent-darwin-arm64` / `.tar.gz`：Apple Silicon Mac mini（M 系列）
+- `s2o-agent-darwin-amd64` / `.tar.gz`：Intel Mac mini / Intel Mac
+- 同时生成 Linux amd64/arm64、Windows arm64 及 `SHA256SUMS`；`windows` 压缩包内为 `s2o-agent.exe`，`darwin/linux` 压缩包内为 `s2o-agent`。
+
+等价的单独交叉编译命令（按设备平台选择）：
 
 ```bash
 mkdir -p dist
-GOOS=linux   GOARCH=amd64 go build -trimpath -o dist/s2o-agent-linux-amd64   ./cmd/s2o-agent
-GOOS=linux   GOARCH=arm64 go build -trimpath -o dist/s2o-agent-linux-arm64   ./cmd/s2o-agent
-GOOS=darwin  GOARCH=amd64 go build -trimpath -o dist/s2o-agent-darwin-amd64  ./cmd/s2o-agent
-GOOS=darwin  GOARCH=arm64 go build -trimpath -o dist/s2o-agent-darwin-arm64  ./cmd/s2o-agent
-GOOS=windows GOARCH=amd64 go build -trimpath -o dist/s2o-agent-windows-amd64.exe ./cmd/s2o-agent
-GOOS=windows GOARCH=arm64 go build -trimpath -o dist/s2o-agent-windows-arm64.exe ./cmd/s2o-agent
+GOOS=linux   GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o dist/s2o-agent-linux-amd64   ./cmd/s2o-agent
+GOOS=linux   GOARCH=arm64 go build -trimpath -ldflags='-s -w' -o dist/s2o-agent-linux-arm64   ./cmd/s2o-agent
+GOOS=darwin  GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o dist/s2o-agent-darwin-amd64  ./cmd/s2o-agent
+GOOS=darwin  GOARCH=arm64 go build -trimpath -ldflags='-s -w' -o dist/s2o-agent-darwin-arm64  ./cmd/s2o-agent
+GOOS=windows GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o dist/s2o-agent-windows-amd64.exe ./cmd/s2o-agent
+GOOS=windows GOARCH=arm64 go build -trimpath -ldflags='-s -w' -o dist/s2o-agent-windows-arm64.exe ./cmd/s2o-agent
 ```
+
+macOS 首次运行需 `chmod +x s2o-agent`；若从浏览器下载被 Gatekeeper 隔离，可执行 `xattr -dr com.apple.quarantine s2o-agent`。
 
 将对应二进制安装到稳定路径（调度器会记录可执行文件路径；移动后需重新安装调度）。**先安装稳定路径，再执行 `schedule install`**。
 
