@@ -48,10 +48,11 @@ type ConversationMessage struct {
 
 // Client is a minimal OpenAI chat completions client.
 type Client struct {
-	BaseURL    string
-	Model      string
-	APIKey     string
-	HTTPClient *http.Client
+	BaseURL            string
+	Model              string
+	APIKey             string
+	ChatTemplateKwargs map[string]any
+	HTTPClient         *http.Client
 }
 
 // NewClient builds a client for an OpenAI-compatible /chat/completions API.
@@ -86,11 +87,12 @@ type chatMessage struct {
 }
 
 type chatRequest struct {
-	Model       string        `json:"model"`
-	Messages    []chatMessage `json:"messages"`
-	Temperature float64       `json:"temperature"`
-	MaxTokens   int           `json:"max_tokens,omitempty"`
-	Thinking    *thinkingMode `json:"thinking,omitempty"`
+	Model              string         `json:"model"`
+	Messages           []chatMessage  `json:"messages"`
+	Temperature        float64        `json:"temperature"`
+	MaxTokens          int            `json:"max_tokens,omitempty"`
+	Thinking           *thinkingMode  `json:"thinking,omitempty"`
+	ChatTemplateKwargs map[string]any `json:"chat_template_kwargs,omitempty"`
 }
 
 type thinkingMode struct {
@@ -178,9 +180,10 @@ func (c *Client) SummarizeConversationTitle(ctx context.Context, conversation []
 			{Role: "system", Content: systemPrompt},
 			{Role: "user", Content: redact.Text(input.String()).Text},
 		},
-		Temperature: 0.2,
-		MaxTokens:   128,
-		Thinking:    thinkingForTitleEndpoint(c.BaseURL),
+		Temperature:        0.2,
+		MaxTokens:          128,
+		Thinking:           thinkingForTitleEndpoint(c.BaseURL),
+		ChatTemplateKwargs: c.ChatTemplateKwargs,
 	}
 	body, err := json.Marshal(reqBody)
 	if err != nil {
@@ -397,8 +400,11 @@ func (c *Client) Complete(ctx context.Context, system, user string, maxTokens in
 	if c.BaseURL == "" || c.Model == "" || c.APIKey == "" {
 		return "", errors.New("model is not fully configured")
 	}
-	if maxTokens <= 0 || maxTokens > 2048 {
+	if maxTokens <= 0 {
 		maxTokens = 1024
+	}
+	if maxTokens > 4096 {
+		maxTokens = 4096
 	}
 	reqBody := chatRequest{
 		Model: c.Model,
@@ -406,8 +412,9 @@ func (c *Client) Complete(ctx context.Context, system, user string, maxTokens in
 			{Role: "system", Content: system},
 			{Role: "user", Content: user},
 		},
-		Temperature: 0.1,
-		MaxTokens:   maxTokens,
+		Temperature:        0.1,
+		MaxTokens:          maxTokens,
+		ChatTemplateKwargs: c.ChatTemplateKwargs,
 	}
 	body, err := json.Marshal(reqBody)
 	if err != nil {

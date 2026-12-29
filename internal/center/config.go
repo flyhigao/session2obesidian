@@ -134,6 +134,7 @@ func BuildAppConfigForDevice(ing *ingest.Config, deviceID, deviceName string, ex
 		Projects:        projects,
 		Git:             gitCfg,
 		TitleModel:      ing.TitleModel,
+		Taxonomy:        ing.Taxonomy,
 		Enhancement:     ing.Enhancement,
 		Schedule:        ing.Schedule,
 		Activity:        ing.Activity,

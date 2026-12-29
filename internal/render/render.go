@@ -23,6 +23,7 @@ type RawNoteInput struct {
 	Project         config.Project
 	Messages        []model.Message
 	Matches         []knowledge.Match
+	Tags            []string
 	RedactionCounts map[string]int
 	Location        *time.Location
 	RawSessionsDir  string
@@ -332,12 +333,26 @@ func RenderRawNote(in RawNoteInput) (string, error) {
 		title = fmt.Sprintf("%s 会话 %s", in.Ref.Agent, started.In(loc).Format("2006-01-02 15:04"))
 	}
 	tags := make([]string, 0, len(in.Matches))
+	if in.Tags != nil {
+		tags = make([]string, 0, len(in.Tags))
+		seenTags := map[string]bool{}
+		for _, tag := range in.Tags {
+			tag = strings.TrimSpace(tag)
+			if tag == "" || seenTags[tag] {
+				continue
+			}
+			seenTags[tag] = true
+			tags = append(tags, tag)
+		}
+	}
 	techStack := make([]string, 0, len(in.Matches))
 	topics := make([]string, 0, len(in.Matches))
 	seenTech := map[string]bool{}
 	seenTopic := map[string]bool{}
 	for _, m := range in.Matches {
-		tags = append(tags, m.Concept.Tag)
+		if in.Tags == nil {
+			tags = append(tags, m.Concept.Tag)
+		}
 		if strings.TrimSpace(m.Concept.Target) == "" {
 			continue
 		}

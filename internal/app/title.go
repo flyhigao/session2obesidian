@@ -100,6 +100,7 @@ func (a *App) generateSessionTitle(conversation []llm.ConversationMessage) (stri
 		timeout = llm.DefaultTimeout
 	}
 	client := llm.NewClient(a.Cfg.TitleModel.BaseURL, a.Cfg.TitleModel.Model, key, timeout, a.Cfg.TitleModel.InsecureSkipVerify)
+	client.ChatTemplateKwargs = a.Cfg.TitleModel.ChatTemplateKwargs
 	title, err := client.SummarizeConversationTitle(context.Background(), conversation)
 	if err != nil {
 		return "", fmt.Errorf("title model: %w", err)

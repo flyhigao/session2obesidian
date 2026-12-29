@@ -149,3 +149,22 @@ func TestThinkingDisabledOnlyForDeepSeekEndpoints(t *testing.T) {
 		t.Fatalf("generic thinking=%+v", got)
 	}
 }
+
+func TestChatTemplateKwargsForwarded(t *testing.T) {
+	var got chatRequest
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(body, &got)
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"测试标题"}}]}`)
+	}))
+	defer srv.Close()
+
+	client := NewClient(srv.URL, "zxai", "key", 5*time.Second, false)
+	client.ChatTemplateKwargs = map[string]any{"enable_thinking": false}
+	if _, err := client.SummarizeSessionTitle(context.Background(), []string{"hello"}); err != nil {
+		t.Fatalf("SummarizeSessionTitle: %v", err)
+	}
+	if got.ChatTemplateKwargs["enable_thinking"] != false {
+		t.Fatalf("chat_template_kwargs=%+v", got.ChatTemplateKwargs)
+	}
+}

@@ -111,6 +111,7 @@ type Config struct {
 	Projects        []config.Project         `yaml:"projects,omitempty"`
 	Git             config.GitConfig         `yaml:"git,omitempty"`
 	TitleModel      config.TitleModelConfig  `yaml:"title_model,omitempty"`
+	Taxonomy        config.TaxonomyConfig    `yaml:"taxonomy,omitempty"`
 	Enhancement     config.EnhancementConfig `yaml:"enhancement,omitempty"`
 	Schedule        config.ScheduleConfig    `yaml:"schedule,omitempty"`
 	Activity        config.ActivityConfig    `yaml:"activity,omitempty"`
@@ -347,6 +348,9 @@ func (c *Config) normalizeProcessing(configDir string) error {
 				return fmt.Errorf("projects[%d].path: %w", i, err)
 			}
 		}
+	}
+	if err := c.Taxonomy.Validate(c.TitleModel); err != nil {
+		return err
 	}
 	if c.Process.MaxAttempts < 0 || c.Process.RetryBackoffSeconds < 0 || c.Process.StaleAfterMinutes < 0 {
 		return errors.New("process settings must not be negative")

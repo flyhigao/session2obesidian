@@ -1,12 +1,18 @@
 # session2obesidian 用例文档（UC）
 
-版本：v0.5 · 基于 UC v0.4、design v0.1 联合评审和 [采集验证](design.md#22-适配器契约与能力边界) 修订，未复审。
+版本：v0.6 · 基于 UC v0.5、中心服务器模式与 2026-12-29 标题/命名修复更新（对应 [design v0.3](design.md)），未复审。
 
-**P0 当前实现（2026-12-27 用户确认）：** 手动 `s2o scan` 自动归档至少有 3 条真实 user 消息且匹配项目的主会话（含历史 Pi/DSH 主会话）；空消息或少于 3 条 user 消息的会话跳过，等达到阈值后下次扫描再归档。同一 `(agent, 完整源 ID)` 多副本保留更新时间最新者，其余副本目录加入本机 SQLite 黑名单并在后续扫描直接跳过。无标题会话（如 Pi）首次归档时取前 5 条有效 user 消息，脱敏后调用配置的 OpenAI 兼容 `title_model` 生成标题；已有标题和既有归档标题保持不变，`scan --preview` 等只读操作不调用模型，模型失败则该会话本次不落库、下次扫描重试。路径为 `raw-sessions/<设备>/<工作目录 slug>/<标题>-<YYYYMM>-<Agent>-<短 ID>.md`。`init` 只登记基线不写笔记；`history preview/approve` 保留为兼容与手动操作；`sync` 仍需手动触发；任何清理不得删除 `.obsidian/**` 或用户配置。下文关于历史批准及 P1 自动推送的分层为后续完整目标，当前 P0 以本段为准。
+**P0 当前实现（2026-12-27 用户确认）：** 手动 `s2o scan` 自动归档至少有 3 条真实 user 消息且匹配项目的主会话（含历史 Pi/DSH 主会话）；空消息或少于 3 条 user 消息的会话跳过，等达到阈值后下次扫描再归档。同一 `(agent, 完整源 ID)` 多副本保留更新时间最新者，其余副本目录加入本机 SQLite 黑名单并在后续扫描直接跳过。无标题会话（如 Pi）首次归档时取前 10 条与后 10 条 user 消息（不超过 20 条则全部；跳过重复正文与 assistant 消息，单条最多 200 字符，总计最多 4500 字符），脱敏后调用配置的 OpenAI 兼容 `title_model` 生成标题；DeepSeek 端点禁用 thinking（`thinking:{"type":"disabled"}`），避免推理内容耗尽输出额度；已有标题和既有归档标题保持不变，`scan --preview` 等只读操作不调用模型，模型失败则该会话本次不落库、下次扫描重试；显式 `s2o retitle` / `s2o-server retitle` 可重生成标题且不改变 raw 路径。路径为 `raw-sessions/<设备>/<工作目录 slug>/<标题>-<YYYYMM>-<Agent>-<短 ID>.md`。`init` 只登记基线不写笔记；`history preview/approve` 保留为兼容与手动操作；`sync` 仍需手动触发；任何清理不得删除 `.obsidian/**` 或用户配置。下文关于历史批准及 P1 自动推送的分层为后续完整目标，当前 P0 以本段为准。
 
 **P1 阶段 1 当前实现（2026-12-27）：** 已实现 `schedule.enabled` 默认关闭的用户级调度生成、`s2o schedule status|enable|disable`（默认 dry-run，`--apply` 才安装/停用）、状态库与专用克隆的系统排他锁、`session_activity` 持久化、`s2o activity confirm` / `allow-idle` 和 `s2o scan --scheduled` 活动门控。`init` 登记的历史会话仍是 `pending_history`，调度扫描不会在设计为 `active`/`idle`/`closed` 就绪前归档；手动 `scan` 行为不变。
 
 **P1 阶段 2 当前实现（2026-12-28）：** 已实现每篇 raw note 的 v2 管理块、写入权 `owner_epoch` 与 `s2o transfer`、Fork 本机授权与继承前缀排除（`s2o fork list|grant|revoke`）、只读预览与备份确认的索引重建（`s2o rebuild`）、版本化脱敏规则检查与规则变更命中时的发布阻断（`s2o rules check` 和 `redact_rules_path`）、来源适配器注册表与 `sources.extra_sources`。阶段2仍不包含自动推送、跨机竞争重试/自动变基、模型增强队列和 Codex/Agy 生产适配器；这些属于后续阶段。
+
+**P1 阶段 3/4 当前实现（2026-12-28）：** 已实现 `git.auto_publish` 受控自动发布、远端前进重试、提交标记、断点恢复；已实现可选的 `enhancement` 模型增强、UTC 日预算、缓存、人工批准/拒绝和 `s2o backfill --preview/--confirm` 可续做回填。
+
+**P2–P4 中心服务器模式当前实现（2026-12-29）：** 设备端 `s2o-agent` 只读扫描允许的原始日志，生成 `tar.gz + manifest.json`，通过 WebDAV 上传 `.part` 后 `MOVE` 完成；服务器 `s2o-server ingest/process/run/status` 负责安全解包、blob 去重归档、raw 最新视图、`process_jobs` 重试、物化并复用单机加工链与唯一 Git 发布者。设备展示名为 `<hostname>-<完整IPv4>`（静态/非 DHCP）或 `<hostname>-<IPv4前三段>`（DHCP，动态第四段不参与），无有效 IPv4 时只用 hostname，无 hostname 时回退 `device_name`/`device_id`。词表 `data-sync` 只接受“数据同步”等受控名称，不再以 `同步`/`sync` 作为别名，JSON `"sync": false` 不触发标签；当前词表版本 2。
+
+**Phase 4.2 外部标签库与语义标签当前实现（2026-12-29）：** 新增 `s2o-server taxonomy sync --config <cfg>` 同步 `technology-taxonomy` 与 `github/explore` topics 到本地 `tech_taxonomy` 表（`技术/<规范名>`、`主题/<规范名>`；已实测 2500 条、版本 `tech:2026.10.7+topics:661c2d84+ce0a88e8ec70`）；新增 `s2o-server tags rebuild --config <cfg> (--all | --session <id>)` 触发模型按证据重生成标签。标签流程不做关键词候选预选：分块自由抽取 → 校验 message_id 与原文 quote → 丢弃 mention/阈值不足 → 跨块合并 → 基于标题/用户目标/候选最终筛选；输出 role/action/evidence_refs，未知技术落入 model-extension，限额 `max_primary_tags=5`/`max_supporting_tags=3`，chunk/final 均缓存，非严格 JSON 最多自动重试两次。`scan` 仅在 taxonomy 启用或已有标签时使用 `session_tech_tags` 写 frontmatter `tags`，失败保留旧笔记标签并记录 issue，不阻塞会话归档。`taxonomy.enabled` 默认 false；生产配置已启用且真实模型 `tags rebuild --all` 14/14 成功。
 
 **目标：每个 AI Session 终身对应一篇可持续更新的 Obsidian 日志。** 在五台开发机本地采集、清洗、脱敏和归档；同一项目可跨设备、跨 Agent 查阅，同一知识点可跨项目追溯到原始讨论。
 
@@ -16,11 +22,11 @@
 
 | 对象 | 约定 |
 |---|---|
-| 工具 | 独立 Go CLI `s2o`，按操作系统和架构发布可执行文件，使用系统 Git 和嵌入式 SQLite。Linux 本机先验证，再部署 macOS、Windows；开发机不要求开放 SSH。 |
+| 工具 | 独立 Go CLI：单机模式 `s2o`，设备端 `s2o-agent`，中心服务器端 `s2o-server`；按操作系统和架构发布可执行文件。设备端跨 Linux/macOS/Windows，只依赖 Go 标准库、系统计划任务和 WebDAV；服务器使用系统 Git 与嵌入式 SQLite。 |
 | 会话源 | Linux 先验证 Pi 和本机 DSH 历史。Go 主程序通过本地进程复用固定版本的 Rust 工具 `agent-dump`，不重写通用解析器。Codex、Agy 以后逐个验收。 |
 | 代码仓库 | `https://github.com/flyhigao/session2obesidian.git`，仅发布本项目代码、文档、模板和虚构测试数据。首次发布须单独核对 Git 根、远端及已有历史，不得推送父仓库。 |
 | 知识库 | 沿用现有 GitHub 私有 Obsidian 仓库，**与代码仓库分开**。每台开发机用独立的 S2O 工作克隆；Obsidian Git 继续使用自己的阅读/编辑克隆。手机无需运行 S2O。 |
-| 本机私有状态 | 设备 ID、路径映射、SQLite、队列、日志及凭证引用位于两个仓库之外。原始会话只读，不上传源文件。 |
+| 本机私有状态 | 单机模式：设备 ID、路径映射、SQLite、队列、日志及凭证引用位于两个仓库之外，原始会话只读、不外传。中心模式：设备只保存小 JSON 游标、身份和 WebDAV 凭证引用，原始源文件按允许目录打包上传到中心服务器（HTTPS/WebDAV）；解析、SQLite、队列、模型和 vault 全部集中在服务器。 |
 | 外部模型 | 可选的知识关联提取器，不是采集、归档或同步的前置条件。默认不向外部模型发送数据，启用前须确认提供方和发送范围。 |
 
 **保护约束**：不删除源会话、已有笔记或仓库文件，不改写用户提交，不强推、不清理工作树、不硬重置。只创建明确授权的产物，只更新身份和内容均验证通过的工具管理区域。缺失、歧义、冲突或检查失败时保留原状并报告，不以生成第二篇日志规避冲突。
@@ -126,7 +132,7 @@ P1 再做定时任务、自动推送、多机交接、其他平台和 Agent、�
 ### UC-06 历史预览和自动归档（P0）
 
 - `init` 记录来源与历史基线，不写笔记。`scan --preview` 只读统计，不落库、不写笔记、不推送、不调用外部 API。
-- 实际 `scan` 自动归档项目匹配且至少有 3 条真实 user 消息的主会话（含历史 Pi/DSH 主会话）；空消息或不足 3 条 user 消息的会话跳过，达到阈值后下次扫描自动归档。无标题会话首次归档时取前 5 条有效 user 消息，脱敏后调用 `title_model` 生成标题并用于首版固定路径；已有标题/既有归档复用，只读预览不调用模型，模型失败则本次不落库并在后续扫描重试。已归档会话标题变化时更新同一路径下的笔记，不重命名文件。
+- 实际 `scan` 自动归档项目匹配且至少有 3 条真实 user 消息的主会话（含历史 Pi/DSH 主会话）；空消息或不足 3 条 user 消息的会话跳过，达到阈值后下次扫描自动归档。无标题会话首次归档时取前 10 条与后 10 条 user 消息（不超过 20 条则全部；去重、跳过 assistant、单条最多 200 字符、总计最多 4500 字符），脱敏后调用 `title_model` 生成标题并用于首版固定路径；DeepSeek 端点禁用 thinking；已有标题/既有归档复用，只读预览不调用模型，模型失败则本次不落库并在后续扫描重试；`retitle` 只更新标题/元数据，不改路径。已归档会话标题变化时更新同一路径下的笔记，不重命名文件。
 - 同一 `(agent, 完整源 ID)` 多副本选择更新时间最新者入库，其余副本目录写入本机 SQLite 黑名单，后续扫描直接跳过。未分类项目、Fork/Review/子 Agent 跳过并报告 issue。
 - 写入前检查项目映射与目标文件所有权；冲突时保留原状态并报告，修复后下次 `scan` 自动重试。`history preview/approve` 保留为兼容/手动操作。`sync` 仍需手动执行；清理不得删除 `.obsidian/**`、用户配置和人工内容。
 
@@ -246,6 +252,17 @@ P1 再做定时任务、自动推送、多机交接、其他平台和 Agent、�
 
 - **阶段4实现（2026-12-28）：** `enhancement` 默认关闭且启用必须带 `consent_generation`；`s2o enhance run` 在 UTC 日额度内原子预留（默认 2 次，重启不重置），失败/超时不隐式重试；`approve/reject` 管理候选，新概念默认待确认，自动采纳仅限白名单且仍须独立原文证据；关系候选每条证据须真实提及源或目标并覆盖两端，批准后随重渲染再校验，人工排除、撤权或迟到响应不会恢复旧关联。缓存键隔离授权、词表、规则、提示、模型和输入版本。测试使用本地模拟模型，未外发真实会话。
 
+### UC-23 中心服务器接收、加工与标题重生成（P2–P4，2026-12-29）
+
+- 设备端 `s2o-agent` 只读取允许的源目录，跳过符号链接/越界路径与不稳定文件；按本地时区 12:00/00:00 的 slot 生成 bundle，增量游标只保存小 JSON，上传成功后推进；网络错误保留缓存包，认证错误停止并报告。
+- 上传用 WebDAV `PUT <bundle>.tar.gz.part` 后 `MOVE` 到正式名；服务器只扫描完整 `.tar.gz`，忽略 `.part`。manifest schema v1 包含设备 ID、hostname、IPv4、是否静态 IP、时区、slot、来源和文件哈希，不包含本机绝对路径或凭证。
+- 服务器 `s2o-server ingest` 对每个设备目录隔离校验，拒绝路径穿越、绝对路径、符号链接、压缩炸弹和超限文件；原始文件按 SHA-256 去重归档，失败包进 quarantine，重复上传幂等，归档失败不清理 inbox。
+- `s2o-server process/run` 物化 raw 视图并复用现有解析、脱敏、渲染、知识关联、标题、增强、回填和前置检查；LLM 未配置时保持离线；`process_jobs` 持久化失败重试，服务器是唯一 vault 发布者。
+- 设备展示名：静态/非 DHCP `hostname-完整IPv4`；DHCP `hostname-IPv4前三段`（不含会变化的第四段），无 IPv4 时只用 hostname，无 hostname 时回退设备名或设备 ID；展示名用于 `raw-sessions/<设备展示名>/`，不改变稳定 `device_id`。
+- 标题：首次归档和 `s2o retitle` / `s2o-server retitle` 都使用“前 10 + 后 10 条 user 消息、不重复、无 assistant、单条/总长限流”的规则；DeepSeek 端点发送 `thinking: disabled`，`max_tokens=128`；重生成保留 raw 路径和锚点。
+- 词表：`data-sync` 的规范名称是“数据同步”，`同步`/`sync` 不再作为别名；输入 JSON 中出现 `"sync": false` 等字段不再误触发知识标签。
+- 验收要点：完整 bundle 被处理且重复上传不重复生成；坏包进入 quarantine 不阻塞其他设备；静态 IP 设备 `hostname-完整IPv4`，DHCP 设备 `hostname-IPv4前三段`；标题重生成不改变 raw 路径，DeepSeek 请求禁用 thinking 且不出现空标题。
+
 ## 4. 示例：第 1 天三个知识点，第 4 天新增两个
 
 以同一 Pi Session 为例，假设相关索引页已存在。固定路径：`01-Raw-Sessions/2026/12/gao-linux/pi-项目A-019b8a72c9ef.md`。
@@ -361,9 +378,10 @@ SORT updated DESC
 | A21 | 新增脱敏规则并注入虚构凭证 | 只读回扫报告命中，旧提交不重写；待发历史被阻断，队列、数据库、缓存与日志无测试凭证。 |
 | A22 | 三平台登录、休眠、抢锁、保留名、Unicode、长路径及特殊标签；超大日志 | 只补扫一次，无路径覆盖；C++、C#、.NET、空格、数字和中文可检索。超阈值仅提醒，仍一篇。 |
 | A23 | 主会话、Review、子 Agent、Fork、未知类型混放 | 只放行确认的主会话；保留主回复中的评审结论，不引入报告工具结果、继承前缀或悬空父链。 |
-| A24 | 初装、旧文件复制、时钟偏差、同 ID 多副本 | 初装仅预览；未授权项无写入或外发；时间不可信按历史处理；多个副本暂停，不按时间挑选。 |
+| A24 | 初装、旧文件复制、时钟偏差、同 ID 多副本 | 初装仅预览；未授权项无写入或外发；时间不可信按历史处理；P0 同 ID 多副本保留最新者并拉黑其余副本路径，不新建第二篇。 |
 | A25 | DSH 多代压缩日志、v4 工具结果、流式残片、正文缩进 | 清单与解析逐项对账；不静默回退或漏报。对照原生 ID、角色、顺序和原文；禁入推理、工具和未定稿文本。 |
 | A26 | 词表版本相同但摘要不同 | 暂停受影响写入，提示核对唯一来源；不覆盖人工分类。 |
+| A27 | 中心服务器模式、设备命名、标题重生成与词表别名 | 设备只上传允许源目录的 tar.gz/manifest；服务器幂等归档并统一加工发布；静态 IP 展示完整 IPv4，DHCP 只展示 IPv4 前三段；标题取前/后 10 条 user 且跳过 assistant/重复、DeepSeek 请求禁用 thinking、重生成不改 raw 路径；`data-sync` 不被 `sync` 字段误触发。 |
 
 P0 验收只覆盖上述场景中的 Linux 单机基础行为，具体分期见 [设计第 7 节](design.md#7-实施顺序和验证计划)。
 

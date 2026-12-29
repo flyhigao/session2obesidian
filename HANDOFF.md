@@ -8,21 +8,34 @@
 
 - P2 设备端 Agent 已完成并提交：`8f5bf73 feat: add cross-platform device agent and bundle protocol`（Linux/macOS/Windows 交叉编译通过）。
 - P3 服务器接收与原始归档已完成并提交：`6ff005c feat: implement center server ingest and raw archive (P3)`。
-- P4 中央加工与 Git 发布已完成并实测（代码提交见 `git log`；P3 基线 `6ff005c`）：
+- P4 中央加工与 Git 发布已完成并提交：`7c56a86 feat: implement center processing and git publishing (P4)`：
   - `internal/center/`：物化 raw 视图、`process_jobs` 队列/重试、调用现有 `app` 扫描/脱敏/渲染/知识关联、`gitsync` 提交推送与远端对账恢复。
   - `internal/store/queue.go` 及中心存储方法：标题、增强、预算、人工决定、回填 run 持久化。
   - 配置兼容 `sources_roots: []`，LLM 未配置时完全离线。
-  - 真实部署验收：中心服务器配置 `/etc/s2o-server/config.yaml`，处理来自 `dev-1` 的真实 bundle（20 文件，sha256 `389cab08...`），生成 14 个新 session 笔记到 `/var/lib/s2o/vault/raw-sessions/<设备展示名>/`，成功推送到 `github.com/flyhigao/obsidian_1` `main`（commit `ef95bb6`，随后清理临时项目页 `91c0d3b`）；`s2o-server status --json` 显示 batch `processed`、job `succeeded`、20 raw files/blobs，再次 `run --once` 无重复处理。
-- 设备命名规则：agent bundle manifest 采集 `hostname`、`ip_address`、`ip_static`；非 DHCP 地址时设备展示名为 `<hostname>-<IP>`（如 `lxd-ubu2204-192.168.2.97`），DHCP 地址只用 hostname；中心配置可省略 `device_name` 自动生成。已迁移原 `raw-sessions/center-server/` 笔记与数据库路径。
+  - 真实部署验收：中心服务器配置 `/etc/s2o-server/config.yaml`，处理来自 `dev-1` 的真实 bundle（20 文件，sha256 `389cab08...`），生成 14 个 session 笔记到 `/var/lib/s2o/vault/raw-sessions/<设备展示名>/`，成功推送到 `github.com/flyhigao/obsidian_1` `main`；`s2o-server status --json` 显示 batch `processed`、job `succeeded`、20 raw files/blobs，再次 `run --once` 无重复处理。
+- 设备命名规则（2026-12-29 更新）：agent bundle manifest 采集 `hostname`、`ip_address`、`ip_static`；非 DHCP 时展示名为 `<hostname>-<完整IPv4>`（如 `lxd-ubu2204-192.168.2.97`），DHCP 时展示 `<hostname>-<IPv4前三段>`（如 `lxd-ubu2204-192.168.2`，不展示动态第四段）；无有效 IPv4 时只用 hostname；中心配置可省略 `device_name` 自动生成。已迁移原 `raw-sessions/center-server/` 笔记与数据库路径。
+- 标题与词表修复（2026-12-29，提交 `703bde7`、`40baa43`、`32ba2a9`、`b51e81e`）：
+  - 标题输入统一为 user 消息前 10 条 + 后 10 条（不超过 20 条则全部；跳过重复正文与 assistant；单条最多 200 字符，总计最多 4500 字符），不再把整段对话/工具输出/URL 扔给模型。
+  - DeepSeek 标题端点发送 `thinking: {"type":"disabled"}` 且 `max_tokens=128`，修复 reasoning 耗尽输出导致空标题。
+  - 新增 `s2o retitle --config <cfg> --session <id>` 与 `s2o-server retitle --config <cfg> --device <id> --session <id>`；已对 14 个真实会话重生成标题并推送 vault，raw 路径/锚点保持不变。
+  - 词表 `data-sync` 移除 `同步`/`sync` 别名，当前词表版本 2；JSON 中 `"sync": false` 不再误触发“数据同步”标签。
+  - 相关验证：`go test ./internal/app ./internal/llm ./internal/knowledge` 及全量 `go test -count=1 ./...` 通过。
   - 实测发现并修复两个旧 vault 迁移兼容问题：`validateRemoteState` 不再因远端旧版无管理块 raw 笔记阻塞推送；`RebuildProjectNote` 遇到未由当前 state DB 管理的旧项目页时保留而不覆盖（均补回归测试）。
-  - 验证通过：`go test -count=1 ./...`、`go vet ./...`、`go build ./...`。
-- 下一步按 `PLAN.md` 进入 Phase 5：调度/部署文档、运维说明与全量回归（含 `go test -race ./...`）。
+- Phase 4.2 外部技术/主题库与语义标签已实现并生产验证（2026-12-29）：
+  - 新增 `internal/taxonomy`（下载并规范化 `east-interactive/technology-taxonomy` 2026.10.7 与 `github/explore` commit `661c2d84`）、`internal/tagging`（**不做关键词候选预选**：自由语义抽取 → 证据校验 → 跨块合并 → 标题/目标/候选最终筛选；支持 role/action/evidence quote 校验、未知技术 `model-extension` 落盘、chunk/final 缓存、严格 JSON 自动重试、失败保留旧标签）。
+  - `internal/store/tags.go` 新增 `tech_taxonomy`、`session_tech_tags`、`session_tag_state`、`tag_generation_cache`；schema version 6 为 `session_tech_tags` 增加 `role/action/evidence_refs_json` 并兼容迁移，`ReplaceTechTaxonomy` 保留 model-extension 条目，新增 `UpsertTechTaxonomyEntry`。`scan` 对新会话和标签过期会话生成标签，失败不阻塞并写入 issue；`render.RenderRawNote` 支持显式 Tags 覆盖旧 match tags；新增 `tags_generated/tags_failed/tag_llm_calls/tag_cache_hits` 统计。
+  - 新 CLI：`s2o-server taxonomy sync --config <cfg> [--json]` 与 `s2o-server tags rebuild --config <cfg> (--all | --session <id>) [--json]`。配置段 `taxonomy` 默认 `enabled: false`，`prompt_version` 默认 `tags-v3`，`max_primary_tags=5`、`max_supporting_tags=3`；其余字段见 `PLAN.md` Phase 4.2；启用时未单独配置模型则继承 `title_model`。
+  - 真实外部库同步已验证：`taxonomy_technologies=1467`、`github_topics=1286`（合并 179）、`stored_entries=2500`，version=`tech:2026.10.7+topics:661c2d84+ce0a88e8ec70`。
+  - 生产 `/etc/s2o-server/config.yaml` 已启用 `taxonomy.enabled: true`（备份 `/etc/s2o-server/config.yaml.pre-taxonomy.bak`）；真实模型（`http://172.20.16.90:8080/v1-openai` / `zxai`）`tags rebuild --all` 已跑通 14/14 会话、0 failed；首次 3 例非严格 JSON 失败已通过重试修复。14 篇 raw note frontmatter 已更新为语义标签（未提交）。
+  - 相关测试：`go test ./...`、`go vet ./...`、`go build ./cmd/s2o-agent ./cmd/s2o-server` 通过；新增 `internal/taxonomy/taxonomy_test.go`、`internal/tagging/tagging_test.go`、`internal/render/tags_test.go`。
+- 文档已更新：`design.md` 增加中心服务器模式与 Phase 4.2 最新实现状态，`UC.md` 增加 UC-23/A27 与 Phase 4.2 实现，`PLAN.md` 增加 Phase 4.1/4.2 并记录生产回填，`HANDOFF.md` 记录本状态。
+- 下一步：`PLAN.md` Phase 5 调度/部署文档、运维说明与全量回归（含 `go test -race ./...`），审核并提交/推送当前代码、文档与 vault 标签变更。
 
 ## 1. 源码仓库与基线
 
 - 仓库：`https://github.com/flyhigao/session2obesidian.git`（SSH：`git@github.com:flyhigao/session2obesidian.git`）
 - 分支：`main`
-- 当前基线提交：P3 `6ff005c`；P4 改动已提交到 `main`（见 `git log`）
+- 当前基线提交：最新相关提交 `b51e81e`（P2 `8f5bf73`、P3 `6ff005c`、P4 `7c56a86` 及标题/命名/词表修复均已提交到 `main`）
 - Go 模块：`github.com/flyhigao/session2obesidian`
 - Go 版本：`go 1.25.5`
 - 本地原工作目录：`/home/gao/agent/session2obesidian`（仅作记录，新开发在中心服务器重新克隆）
@@ -33,7 +46,7 @@
 git clone https://github.com/flyhigao/session2obesidian.git
 cd session2obesidian
 git checkout main
-git log -1 --oneline   # 应为 193cc7e
+git log -1 --oneline   # 以最新提交为准，最近相关提交 b51e81e
 go test -count=1 ./...
 go vet ./...
 ```
@@ -48,12 +61,12 @@ go vet ./...
 已有设计/需求文档都在仓库内，接手后先读：
 
 - `REQ.md`：原始需求
-- `design.md`：当前完整设计说明，重点是 §3 身份与恢复、§4 知识关联与可选模型、§6 Git 发布协议、§7 实施顺序
-- `UC.md`：用例与验收场景 A01–A26
+- `design.md`：当前完整设计说明，重点是 §1.2 中心服务器模式、§3 身份与恢复、§4 知识关联与可选模型、§6 Git 发布协议、§7 实施顺序
+- `UC.md`：用例与验收场景 A01–A27
 
-## 2. 已有实现概览（中心化重构前）
+## 2. 已有实现概览（保留单机模式；中心模式已完成 P2–P4）
 
-当前版本是**每台设备独立运行完整客户端**的架构，已完成 P0 与 P1 阶段 1–4 的代码和隔离测试：
+当前仓库同时保留**单机完整客户端** `cmd/s2o` 与**中心服务器模式** `cmd/s2o-agent` / `cmd/s2o-server`。单机模式已完成 P0 与 P1 阶段 1–4 的代码和隔离测试；中心模式 P2–P4 已实现并在本机实际部署验证：
 
 - 来源：Pi、DSH，允许通过适配器扩展额外来源（`internal/source`）
 - 解析、会话过滤、稳定快照、活动门控、脱敏、标题生成（`internal/app`、`internal/redact`）
@@ -92,7 +105,7 @@ go vet ./...
 
 不要把原设备的配置文件、数据库、Git 凭证直接复制进新仓库。中心服务器应使用新生成的配置和凭证（推荐环境变量或仅本机权限文件）。
 
-## 3. 已确认方向与待确认决策
+## 3. 已确认方向与历史决策（已落地；最终决策见 PLAN.md §0）
 
 用户已明确的新方向：
 
@@ -101,7 +114,7 @@ go vet ./...
 3. 使用 WebDAV 协议传送文件是可选方案（用户询问是否可行，设计上推荐采用）。
 4. 不需要每几分钟更新，每天 **12:00 和 24:00（次日 00:00）** 更新一次即可。
 
-推荐方案（待接手开发时结合用户确认落地）：
+历史推荐方案（已按 PLAN.md §0 落地：复用 dufs WebDAV、新增 `s2o-agent`/`s2o-server`、保留单机模式）：
 
 - **设备端**：只做允许目录的文件发现、稳定检查、哈希、压缩打包、WebDAV 上传、离线重试；不运行解析/脱敏/模型/Git/Obsidian/SQLite。
 - **上传内容**：优先上传**原始源文件**，让服务器以后可以修改解析器和脱敏规则并重新处理历史原始归档；不要默认上传渲染后的 Markdown。
@@ -204,9 +217,9 @@ files/<按来源类型和相对路径组织的原始文件>
 - 复用 `internal/source`、`redact`、`render`、`knowledge`、`llm`、`store`、`gitsync` 的核心逻辑，把设备端不需要的本地状态和发布逻辑从 agent 路径剥离。
 - 在迁移完成前保留现有 `cmd/s2o` 单机模式，避免破坏已有归档流程。
 
-## 5. 下一步实施步骤（建议顺序）
+## 5. 下一步实施步骤（历史计划；P2–P4 已完成，当前剩余 Phase 5 见 PLAN.md）
 
-### Phase A：确认决策与协议定稿
+### Phase A：确认决策与协议定稿（已完成）
 
 1. 与用户确认第 3 节列出的 5 个待确认项。
 2. 在 `design.md` 增加“中心服务器模式”章节，明确 WebDAV 目录规则、manifest schema、鉴权、归档保留、调度时区、失败重试和服务器单写入者边界。
@@ -263,13 +276,13 @@ go build ./...
 
 ## 7. 接手提示词（可直接给中心服务器上的开发助手）
 
-> 请先阅读 `/path/to/session2obesidian/HANDOFF.md`、`design.md`、`UC.md` 和 `REQ.md`，确认 `git log -1` 为基线提交 `193cc7e` 或其后兼容版本。当前任务是把 session2obesidian 扩展为“轻量设备 Agent + 中心服务器统一加工”架构：设备端自行将本地 dump 的原始会话压缩后通过 WebDAV 上传，每天设备本地 12:00 和次日 00:00 上传并支持离线补传；服务器负责原始归档、SQLite、解析、脱敏、渲染、知识关联、模型增强、回填和唯一知识库 Git 发布。先向用户确认上传原始文件还是预脱敏内容、设备时区、内置 WebDAV 还是外部 WebDAV、是否保留单机模式以及历史数据迁移策略，再按 HANDOFF 的 Phase A–E 分步实现并补齐测试。
+> 请先阅读 `/path/to/session2obesidian/HANDOFF.md`、`design.md`、`UC.md` 和 `PLAN.md`，确认 `git log -1` 为最新提交 `b51e81e` 或其后兼容版本。项目已完成中心服务器模式 P2–P4：设备端 `s2o-agent` 通过 WebDAV 上传 tar.gz+manifest，服务器 `s2o-server` 归档、加工并作为唯一发布者推送知识库；标题/命名/词表修复已完成。当前按 `PLAN.md` 推进 Phase 5：systemd/部署文档、设备 Agent 安装说明、运维备份与全量回归（含 `go test -race ./...`）；不要重复实现已完成协议，除非用户明确要求变更。
 
 ## 8. 交接检查清单
 
-- [x] 源码已推送到 `main`：`193cc7e`
-- [x] `design.md`、`UC.md`、`REQ.md` 在源码仓库内
+- [x] 源码已推送到 `main`：最新相关提交 `b51e81e`（P2 `8f5bf73`、P3 `6ff005c`、P4 `7c56a86` 及后续修复）
+- [x] `design.md`、`UC.md`、`REQ.md`、`PLAN.md` 在源码仓库内且已同步中心服务器模式与最新标题/命名/词表规则
 - [x] 当前全量测试、竞态检测、vet、build 通过
-- [x] 本文件记录了中心化目标、WebDAV 方案、12:00/00:00 调度、待确认项和下一步任务
-- [ ] 新中心服务器上重新生成配置与凭证（不要复制旧机密钥）
-- [ ] 用户确认第 3 节的待确认决策后再开始中心模式编码
+- [x] 本文件记录了中心化目标、WebDAV 方案、12:00/00:00 调度和下一步 Phase 5 任务
+- [x] 中心服务器已使用 `/etc/s2o-server/config.yaml` 与独立凭证完成真实部署验证
+- [x] P2–P4 中心模式已实现并验收；下一步是 Phase 5 部署运维文档与回归

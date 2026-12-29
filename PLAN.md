@@ -1,7 +1,7 @@
 # session2obesidian 中心服务器模式开发计划
 
-- 日期：2026-12-29
-- 仓库基线：`f53e852`（`HANDOFF.md` 交接提交，代码基线 `193cc7e`）
+- 日期：2026-12-29（最近更新：标题/设备命名/词表别名修复完成并同步设计文档）
+- 仓库基线：`f53e852`（`HANDOFF.md` 交接提交，代码基线 `193cc7e`；后续 P4 及修复提交见 `git log`，最新相关提交 `b51e81e`）
 - 工作目录：`/home/gao/session2obesidian`
 - 目标：在现有单机实现基础上，增加“轻量设备 Agent + 中心服务器接收与统一加工”模式。设备只负责扫描原始日志并打包上传；中心服务器负责归档、解析、脱敏、渲染、知识关联、模型增强、回填和唯一知识库 Git 发布。
 
@@ -310,6 +310,7 @@ s2o-server ingest --config <path> [--once] [--device dev-1] [--json]
 s2o-server process --config <path> [--once] [--batch <id>] [--json]
 s2o-server run --config <path> [--once] [--json]
 s2o-server status --config <path> [--json]
+s2o-server retitle --config <path> --device <device-id> --session <session-id> [--json]
 ```
 
 - `ingest --once`：扫描一次 inbox 并归档，适合 systemd timer 或测试；
@@ -322,8 +323,9 @@ s2o-server status --config <path> [--json]
 ```yaml
 schema: 1
 device_id: center
-# 可省略；默认使用 <hostname>[-<静态IP>]，例如 lxd-ubu2204-192.168.2.97
-device_name: lxd-ubu2204-192.168.2.97
+# 可省略；非 DHCP 默认 <hostname>-<完整IPv4>，DHCP 默认 <hostname>-<IPv4前三段>
+# 例如静态 IP：lxd-ubu2204-192.168.2.97；DHCP：lxd-ubu2204-192.168.2
+device_name: lxd-ubu2204-192.168.2
 timezone: Asia/Shanghai
 state_db: /var/lib/s2o/state.db
 serve_root: /var/lib/s2o/dav
@@ -373,7 +375,7 @@ limits:
 #### 设备命名规则（补充）
 
 - manifest v1 增加可选 `ip_address`（IPv4）和 `ip_static`；`ip_static: true` 时必须提供合法 `ip_address`。
-- 设备展示名优先取 `hostname`：IP 为非 DHCP（静态）时拼成 `<hostname>-<静态IP>`；DHCP IP 不拼入；没有 `hostname` 时回退 `device_name` / `device_id`。
+- 设备展示名优先取 `hostname`：IP 为非 DHCP（静态）时拼成 `<hostname>-<完整IPv4>`；DHCP 时拼成 `<hostname>-<IPv4前三段>`（不展示会变化的第四段）；没有可用 IPv4 时只用 hostname；没有 `hostname` 时回退 `device_name` / `device_id`。
 - 中心服务器 `device_name` 可省略，默认使用当前主机同样规则生成的名称（Linux/macOS/Windows 由 Go 实现检测路由/DHCP 状态）。
 - 展示名用于 vault `raw-sessions/<设备展示名>/` 目录及设备列表，不再使用 `center-server` 这类无关名称。
 
@@ -384,13 +386,55 @@ limits:
 5. [x] 测试：从原始归档重建历史、脱敏规则更新回扫、重复批次幂等、坏包不进入加工、Git 远端前进重试/崩溃恢复、不覆盖无关文件、标题/增强/预算/人工决定持久化、旧单机测试全部通过；CLI `run --once --json` 验收覆盖。
 6. [x] 验收：上传一个 bundle 后 `s2o-server run --once` 能生成/更新 vault 笔记，并可在本地 bare Git 远端看到提交。
 7. [x] 真实部署验收（2026-12-29）：在本机中心服务器处理真实 bundle 并成功推送 `raw-sessions/<设备展示名>/` 新笔记到 `github.com/flyhigao/obsidian_1` `main`；同时修复旧 vault 无管理块远端笔记与未跟踪旧项目页的迁移兼容问题并补回归测试。
-8. [x] 设备命名：Agent 采集 `hostname`/`ip_address`/`ip_static`，非 DHCP 时展示名为 `<hostname>-<IP>`；中心服务器默认名称自动生成并迁移原 `center-server` 路径。
+8. [x] 设备命名：Agent 采集 `hostname`/`ip_address`/`ip_static`，静态 IP 展示 `<hostname>-<完整IPv4>`，DHCP 展示 `<hostname>-<IPv4前三段>`；中心服务器默认名称自动生成并迁移原 `center-server` 路径。
+
+### Phase 4.1：标题、命名与词表修复（已完成 2026-12-29）
+
+1. [x] 标题输入改为 user 消息前 10 条 + 后 10 条（不超过 20 条全部；跳过重复正文与 assistant；单条最多 200 字符，总长最多 4500 字符），修复长会话标题被工具输出/URL 淹没的问题。
+2. [x] DeepSeek 标题请求发送 `thinking: {"type":"disabled"}`，保持 `max_tokens=128`，修复 reasoning token 耗尽输出导致空标题；非 DeepSeek 端点不改变请求。
+3. [x] 新增 `s2o retitle --config ... --session ...` 与 `s2o-server retitle --config ... --device ... --session ...`，重生成标题但不改变 raw 路径/锚点；`s2o-server` 已对 14 个真实会话重生成并同步推送 vault。
+4. [x] 词表 `data-sync` 移除 `同步`/`sync` 别名，当前版本 2，修复 JSON `"sync": false` 误触发知识标签；相关测试通过。
+5. [x] 全量 `go test ./...`、竞态/构建验证按需复跑；最新提交 `703bde7`、`40baa43`、`32ba2a9`、`b51e81e`。
+
+### Phase 4.2：外部技术/主题库与语义标签（已完成 2026-12-29）
+
+目标：把标签从旧词表正文字面匹配改为“外部受控技术/主题库 + 模型按证据抽取 + 本地缓存与可追溯校验”，输出仍写入每篇会话 raw note 的 frontmatter `tags`。
+
+- 外部库来源：
+  - `east-interactive/technology-taxonomy` 指定 release（默认 `2026.10.7`），读取 `taxonomy_version`、`technologies[].canonical_id/name/aliases/description/popularity`；
+  - `github/explore` 指定 commit（默认 `661c2d841f651967517a0908bbcd8beef67230ca`）的 tarball，解析 `topics/*/index.md` frontmatter 的 `topic/display_name/short_description/aliases`；
+  - 同名/别名冲突合并到已有 taxonomy 条目并追加别名（例如 GitHub topic 合并进 taxonomy 技术，不重复建标签）；无法合并的 topic 为独立条目；标签前缀为 `技术/<规范名>` 与 `主题/<规范名>`，名称冲突时加 canonical id 哈希短后缀；
+  - 规范化键特殊处理 `C#`/`C++`/`.NET`/`F#`/`ASP.NET`/`Node.js`/`Objective-C`，避免 `C`/`C#`/`C++` 因去标点合并成同一实体。
+- 持久化（`internal/store` 迁移，schema version 6）：`tech_taxonomy`（条目、source、canonical_id、别名、tag、版本等）、`session_tech_tags`（按会话保存 canonical_id、name、tag、source、category、role、action、evidence、evidence_refs_json、confidence）、`session_tag_state`（source_hash、taxonomy_version、prompt_version、model、status、error）、`tag_generation_cache`（按 chunk/final 输入缓存原始模型输出）。同步替换 taxonomy 在一个事务内完成但保留 `source=model-extension` 的机器学习条目；生成失败只写 `status=error`，保留旧标签。
+- 抽取流程（`internal/taxonomy`、`internal/tagging`，符合“语义抽取 + 证据校验 + 最终筛选”方案，不做关键词候选预选）：
+  - 会话消息按 `max_chunk_runes` 分块，每块 prompt 让模型自由抽取实际工作对象（`name/kind/role/action/confidence/evidence`），`role` 为 primary/supporting，`action` 为 develop/configure/deploy/debug/design/migrate/operate/test/other；
+  - 分块结果再做一次最终筛选：模型看到标题、用户目标摘录和带证据候选，只能从候选中选择 `canonical_id`，删除仅提及、比较、背景或过泛标签，按 `max_primary_tags`（默认 5）+ `max_supporting_tags`（默认 3）限额；
+  - 证据校验：`evidence` 必须含当前 chunk 内真实 message_id，`quote` 必须是该消息原文去空白小写后的连续子串（<=120 字符）；`mention`/`compare`/`background` 动作与低于 `min_confidence` 的标签丢弃；同 canonical_id 合并并保留去重证据；
+  - 映射外部库：按名称/显示名/别名/tag 解析，优先级 technology-taxonomy > github-explore > model-extension；未知技术自动建立 `ext:tech:<sha12>`/`ext:topic:<sha12>` 的 `model-extension` 条目并持久化（`技术/<Name>` 或 `主题/<Name>`）；
+  - 缓存：chunk 命中键包含 prompt/taxonomy/model 版本与 chunk 文本；final 命中键还包含标题、用户目标和候选；显式 rebuild 也优先用缓存；
+  - JSON 纠错：模型返回非严格 JSON 时同一请求最多自动重试两次（附加解析错误，chunk/final 输出上限分别 1800/2400 tokens），避免本地小模型偶发未转义引号或截断导致整会话失败；
+  - `session_tag_state` 与当前 source_hash、taxonomy_version、prompt_version、model 不一致时判定需要重新生成，重复扫描幂等。
+- 渲染与扫描集成：
+  - `render.RenderRawNote` 的 `Tags` 非 nil 时直接用其写 frontmatter `tags`（去重、trim，空切片保持空，不回退旧 matches）；`tags` 为 nil 时保留旧 matches 行为；`tech_stack`/`topics` 仍由既有概念匹配投影；
+  - `app.renderSessionContent` 从 `session_tech_tags` 读取标签；taxonomy 开启或存在标签时写 `tags`；
+  - `scan` 对新会话和标签过期的既有会话生成标签后渲染；`scan` 结果统计 `tags_generated/tags_failed/tag_llm_calls/tag_cache_hits`；标签失败不阻塞会话归档/渲染，旧标签保留；`scan --preview` 不调用模型；
+  - 既有会话 fast-path 条件加入标签是否需要更新，标签过期时走完整更新流程（先保存新消息再生成标签再渲染）。
+- 配置（`title_model` 同构字段，可覆盖 fallback 标题模型）：`taxonomy.enabled`（默认 false）、`tech_taxonomy_release`、`tech_taxonomy_url`、`github_explore_ref`、`github_explore_url`、`base_url`、`model`、`api_key`/`api_key_env`、`timeout_seconds`、`tls_insecure_skip_verify`、`chat_template_kwargs`、`prompt_version`（默认 `tags-v3`）、`max_chunk_runes`（默认 12000）、`max_primary_tags`（默认 5）、`max_supporting_tags`（默认 3）、`min_confidence`（默认 0.6）。`taxonomy` 未配置模型时继承 `title_model`；启用时校验模型配置。
+- CLI：
+  - `s2o-server taxonomy sync --config <path> [--json]`：下载并原子替换外部库；
+  - `s2o-server tags rebuild --config <path> (--all | --session <id>) [--json]`：对指定会话/全部会话强制重生成标签并重渲染 raw note/项目页（强制模式仍复用 chunk 缓存）。
+- 验证：
+  - [x] `internal/taxonomy` 单测：合并、别名、C/C#/C++ 区分、topic 标签、HTTP sync。
+  - [x] `internal/tagging` 单测：自由抽取/最终筛选、证据 message_id 与 quote 校验、role/action/confidence、extension 落盘、缓存命中、跳过、失败保留旧标签、长消息分块、JSON 纠错重试。
+  - [x] `internal/render` 单测：显式 Tags 覆盖旧 match tags，空切片不回退，nil 保留旧行为。
+  - [x] 真实网络同步验证（2026-12-29）：taxonomy `2026.10.7` 1467 项 + GitHub topics 1286 项，合并 179 项，存储 2500 项；版本 `tech:2026.10.7+topics:661c2d84+ce0a88e8ec70`；1 条 `qiskit` frontmatter 重复键告警被跳过。
+  - [x] 真实模型标签回填与生产配置启用（2026-12-29）：`/etc/s2o-server/config.yaml` 已启用 `taxonomy.enabled: true`（备份 `/etc/s2o-server/config.yaml.pre-taxonomy.bak`）；新流程 `tags rebuild --all` 首次 3 个会话因模型返回非严格 JSON 失败，加入严格 JSON 重试与更大输出预算后复跑 14/14 成功、0 failed；生产 `session_tech_tags` 已写入 role/action/evidence_refs，vault 14 篇 raw note 已更新为 `tags-v3` 语义标签。
 
 ### Phase 5：调度、部署文档与全量回归
 
 1. `s2o-server.service`、`s2o-server.timer`（或常驻服务）配置；当前服务器以 `s2o` 用户运行。
 2. 设备 Agent 的计划任务安装/卸载（含 dry-run）与部署文档。
-3. 更新 `design.md` 中心服务器章节、`HANDOFF.md` 状态、`PLAN.md` 勾选进度。
+3. [x] 更新 `design.md` 中心服务器章节、`UC.md` 阶段实现与用例、`HANDOFF.md` 状态、`PLAN.md` 勾选进度。
 4. 运维说明：目录权限、备份（state.db、archive、vault）、日志、quarantine 处理、配额/保留策略、Token 轮换；公网 nginx 放行 `PUT/MOVE/HEAD/OPTIONS` 并确认 frps vhost 端口不可绕过 nginx。
 5. 全量验收命令：
 

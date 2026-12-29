@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/flyhigao/session2obesidian/internal/app"
 	"github.com/flyhigao/session2obesidian/internal/center"
 	"github.com/flyhigao/session2obesidian/internal/ingest"
 	"github.com/flyhigao/session2obesidian/internal/store"
@@ -45,6 +46,10 @@ func run(args []string) int {
 		return cmdProcess(args[1:])
 	case "retitle":
 		return cmdRetitle(args[1:])
+	case "taxonomy":
+		return cmdTaxonomy(args[1:])
+	case "tags":
+		return cmdTags(args[1:])
 	case "run":
 		return cmdRun(args[1:])
 	case "status":
@@ -64,6 +69,8 @@ Usage:
   s2o-server ingest --config <path> [--once] [--device <device-id>] [--interval 30s] [--json]
   s2o-server process --config <path> [--once] [--batch <id>] [--interval 30s] [--json]
   s2o-server retitle --config <path> --device <device-id> --session <id> [--json]
+  s2o-server taxonomy sync --config <path> [--json]
+  s2o-server tags rebuild --config <path> (--all | --session <id>) [--json]
   s2o-server run --config <path> [--once] [--interval 30s] [--device <device-id>] [--json]
   s2o-server status --config <path> [--json]
   s2o-server version
@@ -401,6 +408,139 @@ func errorString(err error) string {
 		return ""
 	}
 	return err.Error()
+}
+
+func openAppCLI(configPath string) (*ingest.Config, *store.Store, *app.App, error) {
+	cfg, st, _, err := openServer(configPath)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	appCfg, err := center.BuildAppConfig(cfg, cfg.DeviceID, nil)
+	if err != nil {
+		_ = st.Close()
+		return nil, nil, nil, err
+	}
+	a, err := app.OpenWithStore(appCfg, cfg.StateDB, st)
+	if err != nil {
+		_ = st.Close()
+		return nil, nil, nil, err
+	}
+	return cfg, st, a, nil
+}
+
+func cmdTaxonomy(args []string) int {
+	if len(args) == 0 || args[0] != "sync" {
+		return failf("usage: s2o-server taxonomy sync --config <path> [--json]")
+	}
+	fs := newFlagSet("taxonomy sync")
+	configPath := fs.String("config", defaultConfigPath(), "server config path")
+	asJSON := fs.Bool("json", false, "JSON output")
+	if help, err := parse(fs, args[1:]); err != nil {
+		return failf("%v", err)
+	} else if help {
+		printHelp(os.Stdout)
+		return 0
+	}
+	_, st, a, err := openAppCLI(*configPath)
+	if err != nil {
+		return failf("%v", err)
+	}
+	defer st.Close()
+	res, err := a.SyncTaxonomy(context.Background())
+	if *asJSON {
+		emitJSON(map[string]any{"result": res, "error": errorString(err)})
+	} else if err != nil {
+		fmt.Printf("taxonomy sync error: %v\n", err)
+	} else {
+		fmt.Printf("taxonomy sync: version=%s entries=%d\n", res.Version, res.Counts["stored_entries"])
+		for k, v := range res.Counts {
+			fmt.Printf("  %s=%d\n", k, v)
+		}
+		for _, warn := range res.Warnings {
+			fmt.Printf("  warning: %s\n", warn)
+		}
+	}
+	if err != nil {
+		return failf("taxonomy sync: %v", err)
+	}
+	return 0
+}
+
+type tagRebuildItem struct {
+	*app.RetagResult
+	Error string `json:"error,omitempty"`
+}
+
+func cmdTags(args []string) int {
+	if len(args) == 0 || args[0] != "rebuild" {
+		return failf("usage: s2o-server tags rebuild --config <path> (--all | --session <id>) [--json]")
+	}
+	fs := newFlagSet("tags rebuild")
+	configPath := fs.String("config", defaultConfigPath(), "server config path")
+	sessionKey := fs.String("session", "", "session id, source id or prefix")
+	all := fs.Bool("all", false, "rebuild every stored session")
+	asJSON := fs.Bool("json", false, "JSON output")
+	if help, err := parse(fs, args[1:]); err != nil {
+		return failf("%v", err)
+	} else if help {
+		printHelp(os.Stdout)
+		return 0
+	}
+	if *all == (strings.TrimSpace(*sessionKey) != "") {
+		return failf("exactly one of --all or --session is required")
+	}
+	_, st, a, err := openAppCLI(*configPath)
+	if err != nil {
+		return failf("%v", err)
+	}
+	defer st.Close()
+	var items []tagRebuildItem
+	if *all {
+		sessions, lerr := st.ListSessions()
+		if lerr != nil {
+			return failf("list sessions: %v", lerr)
+		}
+		for _, sess := range sessions {
+			res, rerr := a.RebuildSessionTagsByID(context.Background(), sess.ID, true)
+			item := tagRebuildItem{RetagResult: res}
+			if rerr != nil {
+				item.Error = rerr.Error()
+			}
+			items = append(items, item)
+		}
+	} else {
+		res, rerr := a.RebuildSessionTags(context.Background(), strings.TrimSpace(*sessionKey), true)
+		item := tagRebuildItem{RetagResult: res}
+		if rerr != nil {
+			item.Error = rerr.Error()
+		}
+		items = append(items, item)
+	}
+	failed := 0
+	for _, item := range items {
+		if item.Error != "" {
+			failed++
+		}
+	}
+	if *asJSON {
+		emitJSON(map[string]any{"items": items, "failed": failed})
+	} else {
+		for _, item := range items {
+			if item.Error != "" {
+				fmt.Printf("tags rebuild session=%d error=%s\n", item.SessionID, item.Error)
+				continue
+			}
+			calls := 0
+			if item.Generation != nil {
+				calls = item.Generation.LLMCalls
+			}
+			fmt.Printf("tags rebuild session=%d tags=%d changed=%v llm_calls=%d\n", item.SessionID, len(item.Tags), item.Changed, calls)
+		}
+	}
+	if failed > 0 {
+		return failf("tags rebuild: %d session(s) failed", failed)
+	}
+	return 0
 }
 
 func cmdRun(args []string) int {

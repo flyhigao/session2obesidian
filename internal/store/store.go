@@ -427,7 +427,10 @@ func (s *Store) migrate() error {
 			return err
 		}
 	}
-	return s.migrateP1CD()
+	if err := s.migrateP1CD(); err != nil {
+		return err
+	}
+	return s.migrateTags()
 }
 
 func (s *Store) ensureColumn(table, column, def string) error {

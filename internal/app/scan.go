@@ -45,6 +45,10 @@ type ScanResult struct {
 	RulesHits           int            `json:"rules_hits,omitempty"`
 	RulesRetained       int            `json:"rules_retained,omitempty"`
 	AutoPublish         *SyncResult    `json:"auto_publish,omitempty"`
+	TagsGenerated       int            `json:"tags_generated,omitempty"`
+	TagsFailed          int            `json:"tags_failed,omitempty"`
+	TagLLMCalls         int            `json:"tag_llm_calls,omitempty"`
+	TagCacheHits        int            `json:"tag_cache_hits,omitempty"`
 }
 
 // ScanOptions controls optional scan modes. P0 callers use the zero value
@@ -256,6 +260,22 @@ func (a *App) ScanWithOptions(preview bool, opts ScanOptions) (*ScanResult, erro
 		ActivityCounts: map[string]int{},
 	}
 	res.mergeInventoryIssues(inv.Issues)
+	tagSession := func(ref model.SessionRef, sess *store.Session, sourceHash string) {
+		if preview || sess == nil || a.Store == nil {
+			return
+		}
+		tagRes, terr := a.ensureSessionTags(context.Background(), sess, sourceHash, false)
+		if terr != nil {
+			res.TagsFailed++
+			res.addIssue(ref.Agent, ref.SourceID, ref.SourcePath, "tags: "+terr.Error())
+			return
+		}
+		if tagRes != nil && !tagRes.Skipped {
+			res.TagsGenerated++
+			res.TagLLMCalls += tagRes.LLMCalls
+			res.TagCacheHits += tagRes.CacheHits
+		}
+	}
 	for _, ref := range inv.All() {
 		if ref.SourceKind != model.KindMain {
 			res.SkippedKinds[string(ref.SourceKind)]++
@@ -558,6 +578,7 @@ func (a *App) ScanWithOptions(preview bool, opts ScanOptions) (*ScanResult, erro
 			if err := a.Store.SaveMessages(id, storeRoleMessages(ps)); err != nil {
 				return nil, err
 			}
+			tagSession(ref, &sess, ps.SourceHash)
 			outcome, rerr := a.renderAndWriteSession(&sess, ps)
 			if rerr != nil {
 				res.Conflicts++
@@ -601,7 +622,8 @@ func (a *App) ScanWithOptions(preview bool, opts ScanOptions) (*ScanResult, erro
 			existing.RulesVersion = a.rulesVersion()
 			existing.RulesHash = a.rulesHash()
 		}
-		if !wasPending && !sourceChanged && !projectChanged && !pathReassigned && !legacyNote && existing.RulesHash == a.rulesHash() {
+		tagsStale := a.tagsNeedGeneration(existing, ps.SourceHash)
+		if !wasPending && !sourceChanged && !projectChanged && !pathReassigned && !legacyNote && existing.RulesHash == a.rulesHash() && !tagsStale {
 			if cerr := a.checkNoteWritable(existing.RawPath); cerr != nil {
 				res.Conflicts++
 				res.addIssue(ref.Agent, ref.SourceID, ref.SourcePath, cerr.Error())
@@ -621,14 +643,15 @@ func (a *App) ScanWithOptions(preview bool, opts ScanOptions) (*ScanResult, erro
 			continue
 		}
 		updateMetadata()
+		if err := a.Store.SaveMessages(existing.ID, storeRoleMessages(ps)); err != nil {
+			return nil, err
+		}
+		tagSession(ref, existing, ps.SourceHash)
 		outcome, rerr := a.renderAndWriteSession(existing, ps)
 		if rerr != nil {
 			res.Conflicts++
 			res.addIssue(ref.Agent, ref.SourceID, ref.SourcePath, rerr.Error())
 			continue
-		}
-		if err := a.Store.SaveMessages(existing.ID, storeRoleMessages(ps)); err != nil {
-			return nil, err
 		}
 		existing.Status = store.StatusArchived
 		existing.SourceHash = ps.SourceHash

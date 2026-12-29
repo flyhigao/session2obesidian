@@ -62,12 +62,13 @@ type Project struct {
 // summarize session titles from untitled sessions. An empty config disables
 // model calls and keeps the deterministic local fallback.
 type TitleModelConfig struct {
-	BaseURL            string `yaml:"base_url,omitempty" json:"base_url,omitempty"`
-	Model              string `yaml:"model,omitempty" json:"model,omitempty"`
-	APIKey             string `yaml:"api_key,omitempty" json:"-"`
-	APIKeyEnv          string `yaml:"api_key_env,omitempty" json:"api_key_env,omitempty"`
-	TimeoutSeconds     int    `yaml:"timeout_seconds,omitempty" json:"timeout_seconds,omitempty"`
-	InsecureSkipVerify bool   `yaml:"tls_insecure_skip_verify,omitempty" json:"tls_insecure_skip_verify,omitempty"`
+	BaseURL            string         `yaml:"base_url,omitempty" json:"base_url,omitempty"`
+	Model              string         `yaml:"model,omitempty" json:"model,omitempty"`
+	APIKey             string         `yaml:"api_key,omitempty" json:"-"`
+	APIKeyEnv          string         `yaml:"api_key_env,omitempty" json:"api_key_env,omitempty"`
+	TimeoutSeconds     int            `yaml:"timeout_seconds,omitempty" json:"timeout_seconds,omitempty"`
+	InsecureSkipVerify bool           `yaml:"tls_insecure_skip_verify,omitempty" json:"tls_insecure_skip_verify,omitempty"`
+	ChatTemplateKwargs map[string]any `yaml:"chat_template_kwargs,omitempty" json:"chat_template_kwargs,omitempty"`
 }
 
 // Enabled reports whether any title model setting is present.
@@ -119,6 +120,129 @@ func (t *TitleModelConfig) Validate() error {
 	}
 	if t.TimeoutSeconds == 0 {
 		t.TimeoutSeconds = 30
+	}
+	return nil
+}
+
+// Default external taxonomy sources used by the semantic tag sync command.
+const (
+	DefaultTechTaxonomyRelease = "2026.10.7"
+	DefaultGitHubExploreRef    = "661c2d841f651967517a0908bbcd8beef67230ca"
+)
+
+// TaxonomyConfig controls the external technology/topic library and the model
+// used to extract evidence-backed semantic tags for sessions.
+type TaxonomyConfig struct {
+	Enabled             bool           `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+	TechTaxonomyRelease string         `yaml:"tech_taxonomy_release,omitempty" json:"tech_taxonomy_release,omitempty"`
+	TechTaxonomyURL     string         `yaml:"tech_taxonomy_url,omitempty" json:"tech_taxonomy_url,omitempty"`
+	GitHubExploreRef    string         `yaml:"github_explore_ref,omitempty" json:"github_explore_ref,omitempty"`
+	GitHubExploreURL    string         `yaml:"github_explore_url,omitempty" json:"github_explore_url,omitempty"`
+	BaseURL             string         `yaml:"base_url,omitempty" json:"base_url,omitempty"`
+	Model               string         `yaml:"model,omitempty" json:"model,omitempty"`
+	APIKey              string         `yaml:"api_key,omitempty" json:"-"`
+	APIKeyEnv           string         `yaml:"api_key_env,omitempty" json:"api_key_env,omitempty"`
+	TimeoutSeconds      int            `yaml:"timeout_seconds,omitempty" json:"timeout_seconds,omitempty"`
+	InsecureSkipVerify  bool           `yaml:"tls_insecure_skip_verify,omitempty" json:"tls_insecure_skip_verify,omitempty"`
+	ChatTemplateKwargs  map[string]any `yaml:"chat_template_kwargs,omitempty" json:"chat_template_kwargs,omitempty"`
+	PromptVersion       string         `yaml:"prompt_version,omitempty" json:"prompt_version,omitempty"`
+	MaxChunkRunes       int            `yaml:"max_chunk_runes,omitempty" json:"max_chunk_runes,omitempty"`
+	MaxPrimaryTags      int            `yaml:"max_primary_tags,omitempty" json:"max_primary_tags,omitempty"`
+	MaxSupportingTags   int            `yaml:"max_supporting_tags,omitempty" json:"max_supporting_tags,omitempty"`
+	MinConfidence       float64        `yaml:"min_confidence,omitempty" json:"min_confidence,omitempty"`
+}
+
+// EffectiveModel merges taxonomy model settings over the title model fallback.
+func (t *TaxonomyConfig) EffectiveModel(fallback TitleModelConfig) TitleModelConfig {
+	m := fallback
+	if strings.TrimSpace(t.BaseURL) != "" {
+		m.BaseURL = t.BaseURL
+	}
+	if strings.TrimSpace(t.Model) != "" {
+		m.Model = t.Model
+	}
+	if strings.TrimSpace(t.APIKey) != "" {
+		m.APIKey = t.APIKey
+		m.APIKeyEnv = ""
+	} else if strings.TrimSpace(t.APIKeyEnv) != "" {
+		m.APIKey = ""
+		m.APIKeyEnv = t.APIKeyEnv
+	}
+	if t.TimeoutSeconds > 0 {
+		m.TimeoutSeconds = t.TimeoutSeconds
+	} else if m.TimeoutSeconds == 0 {
+		m.TimeoutSeconds = 60
+	}
+	if t.InsecureSkipVerify {
+		m.InsecureSkipVerify = true
+	}
+	if t.ChatTemplateKwargs != nil {
+		m.ChatTemplateKwargs = t.ChatTemplateKwargs
+	}
+	return m
+}
+
+// Validate applies defaults and checks the external sources and model config.
+func (t *TaxonomyConfig) Validate(fallback TitleModelConfig) error {
+	t.TechTaxonomyRelease = strings.TrimSpace(t.TechTaxonomyRelease)
+	if t.TechTaxonomyRelease == "" {
+		t.TechTaxonomyRelease = DefaultTechTaxonomyRelease
+	}
+	t.GitHubExploreRef = strings.TrimSpace(t.GitHubExploreRef)
+	if t.GitHubExploreRef == "" {
+		t.GitHubExploreRef = DefaultGitHubExploreRef
+	}
+	t.TechTaxonomyURL = strings.TrimSpace(t.TechTaxonomyURL)
+	if t.TechTaxonomyURL == "" {
+		t.TechTaxonomyURL = fmt.Sprintf("https://raw.githubusercontent.com/east-interactive/technology-taxonomy/v%s/releases/%s/taxonomy.json", t.TechTaxonomyRelease, t.TechTaxonomyRelease)
+	}
+	t.GitHubExploreURL = strings.TrimSpace(t.GitHubExploreURL)
+	if t.GitHubExploreURL == "" {
+		t.GitHubExploreURL = fmt.Sprintf("https://github.com/github/explore/archive/%s.tar.gz", t.GitHubExploreRef)
+	}
+	for name, raw := range map[string]string{
+		"taxonomy.tech_taxonomy_url":  t.TechTaxonomyURL,
+		"taxonomy.github_explore_url": t.GitHubExploreURL,
+	} {
+		u, err := url.Parse(raw)
+		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+			return fmt.Errorf("config: %s %q must be an http or https URL", name, raw)
+		}
+	}
+	t.PromptVersion = strings.TrimSpace(t.PromptVersion)
+	if t.PromptVersion == "" {
+		t.PromptVersion = "tags-v3"
+	}
+	if t.MaxChunkRunes < 0 {
+		return errors.New("config: taxonomy.max_chunk_runes must be >= 0")
+	}
+	if t.MaxChunkRunes == 0 {
+		t.MaxChunkRunes = 12000
+	}
+	if t.MaxPrimaryTags < 0 {
+		return errors.New("config: taxonomy.max_primary_tags must be >= 0")
+	}
+	if t.MaxPrimaryTags == 0 {
+		t.MaxPrimaryTags = 5
+	}
+	if t.MaxSupportingTags < 0 {
+		return errors.New("config: taxonomy.max_supporting_tags must be >= 0")
+	}
+	if t.MaxSupportingTags == 0 {
+		t.MaxSupportingTags = 3
+	}
+	if t.MinConfidence < 0 || t.MinConfidence > 1 {
+		return errors.New("config: taxonomy.min_confidence must be between 0 and 1")
+	}
+	if t.MinConfidence == 0 {
+		t.MinConfidence = 0.6
+	}
+	if !t.Enabled {
+		return nil
+	}
+	model := t.EffectiveModel(fallback)
+	if err := model.Validate(); err != nil {
+		return fmt.Errorf("taxonomy model: %w", err)
 	}
 	return nil
 }
@@ -267,6 +391,7 @@ type Config struct {
 	Projects        []Project         `yaml:"projects" json:"projects"`
 	Git             GitConfig         `yaml:"git" json:"git"`
 	TitleModel      TitleModelConfig  `yaml:"title_model,omitempty" json:"title_model,omitempty"`
+	Taxonomy        TaxonomyConfig    `yaml:"taxonomy,omitempty" json:"taxonomy,omitempty"`
 	Enhancement     EnhancementConfig `yaml:"enhancement,omitempty" json:"enhancement,omitempty"`
 	Schedule        ScheduleConfig    `yaml:"schedule,omitempty" json:"schedule,omitempty"`
 	Activity        ActivityConfig    `yaml:"activity,omitempty" json:"activity,omitempty"`
@@ -472,6 +597,9 @@ func (c *Config) Validate() error {
 		c.RedactRulesPath = filepath.Clean(abs)
 	}
 	if err := c.TitleModel.Validate(); err != nil {
+		return err
+	}
+	if err := c.Taxonomy.Validate(c.TitleModel); err != nil {
 		return err
 	}
 	if err := c.Enhancement.Validate(); err != nil {

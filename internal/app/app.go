@@ -901,6 +901,19 @@ func (a *App) renderSessionContent(sess *store.Session, ps *PreparedSession) (*r
 	}
 	matches := a.matchesFor(sess.ID, msgs, decisions)
 	matches = a.applyApprovedSuggestions(sess, msgs, matches, decisions)
+	var frontTags []string
+	if a.Store != nil {
+		tags, terr := a.Store.ListSessionTechTags(sess.ID)
+		if terr != nil {
+			return nil, terr
+		}
+		if len(tags) > 0 || (a.Cfg != nil && a.Cfg.Taxonomy.Enabled) {
+			frontTags = make([]string, 0, len(tags))
+			for _, tag := range tags {
+				frontTags = append(frontTags, tag.Tag)
+			}
+		}
+	}
 	block, err := a.buildManagementBlock(sess, ps, msgs, matches, overrides, decisions)
 	if err != nil {
 		return nil, err
@@ -912,6 +925,7 @@ func (a *App) renderSessionContent(sess *store.Session, ps *PreparedSession) (*r
 		Project:         *project,
 		Messages:        msgs,
 		Matches:         matches,
+		Tags:            frontTags,
 		RedactionCounts: ps.RedactionCounts,
 		Location:        a.Loc,
 		RawSessionsDir:  a.Cfg.RawSessionsDir,
