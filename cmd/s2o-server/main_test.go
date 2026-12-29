@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -78,6 +79,196 @@ func TestConfigCheckJSON(t *testing.T) {
 	code, _, errOut = captureRun(t, []string{"config-check", "--config", filepath.Join(t.TempDir(), "missing.yaml"), "--json"})
 	if code == 0 || !strings.Contains(errOut, "open config") {
 		t.Fatalf("missing config: code=%d stderr=%s", code, errOut)
+	}
+}
+
+func runGitCLI(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v failed: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func TestRunOnceProcessesAndPublishesVault(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	root := t.TempDir()
+	serveRoot := filepath.Join(root, "dav")
+	vault := filepath.Join(root, "vault")
+	remote := filepath.Join(root, "remote.git")
+	projectDir := filepath.Join(root, "project-one")
+	rulesPath := filepath.Join(root, "rules.yaml")
+	cfgPath := filepath.Join(root, "config.yaml")
+	stateDB := filepath.Join(root, "state.db")
+	for _, d := range []string{filepath.Join(serveRoot, "dev-1", "inbox"), vault, remote, projectDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runGitCLI(t, remote, "init", "--bare")
+	runGitCLI(t, vault, "init", "-b", "main")
+	runGitCLI(t, vault, "config", "user.name", "Test User")
+	runGitCLI(t, vault, "config", "user.email", "test@example.com")
+	runGitCLI(t, vault, "commit", "--allow-empty", "-m", "initial")
+	runGitCLI(t, vault, "remote", "add", "origin", remote)
+	runGitCLI(t, vault, "push", "-u", "origin", "main")
+	if err := os.WriteFile(filepath.Join(vault, "unrelated-local.txt"), []byte("keep me\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(rulesPath, []byte("version: \"1\"\nrules:\n  - id: GITHUB_TOKEN\n    pattern: '\\bgh[pousr]_[A-Za-z0-9]{20,}\\b'\n    replacement: '[REDACTED:GITHUB_TOKEN]'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgBody := "schema: 1\n" +
+		"device_id: center\n" +
+		"device_name: center-server\n" +
+		"timezone: UTC\n" +
+		"serve_root: " + serveRoot + "\n" +
+		"state_db: " + stateDB + "\n" +
+		"archive_dir: " + filepath.Join(root, "archive") + "\n" +
+		"quarantine_dir: " + filepath.Join(root, "quarantine") + "\n" +
+		"work_dir: " + filepath.Join(root, "work") + "\n" +
+		"vault_repo: " + vault + "\n" +
+		"raw_sessions_dir: raw/sessions\n" +
+		"redact_rules_path: " + rulesPath + "\n" +
+		"sources_roots: []\n" +
+		"projects:\n  - name: project-one\n    path: " + projectDir + "\n" +
+		"git:\n  remote: origin\n  branch: main\n  user_name: Test User\n  user_email: test@example.com\n  retry_limit: 3\n  retry_backoff_seconds: 1\n" +
+		"process:\n  max_attempts: 3\n  retry_backoff_seconds: 1\n  stale_after_minutes: 30\n"
+	if err := os.WriteFile(cfgPath, []byte(cfgBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var session bytes.Buffer
+	enc := func(v any) {
+		line, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		session.Write(line)
+		session.WriteByte('\n')
+	}
+	enc(map[string]any{"type": "session", "version": 3, "id": "pi-cli-1", "timestamp": "2025-08-03T10:00:00Z", "cwd": projectDir})
+	messages := []struct{ role, text string }{
+		{"user", "Please fix Go and protect ghp_abcdefghijklmnopqrstuvwxyz1234567890"},
+		{"assistant", "Assistant answer about SQLite"},
+		{"user", "Second question about Go"},
+		{"user", "Third question about Go"},
+	}
+	prev := ""
+	for i, m := range messages {
+		id := "m" + string(rune('1'+i))
+		entry := map[string]any{
+			"type": "message", "id": id,
+			"message": map[string]any{
+				"role": m.role, "content": m.text,
+				"timestamp": "2025-08-03T10:00:0" + string(rune('1'+i)) + "Z",
+			},
+		}
+		if prev != "" {
+			entry["parentId"] = prev
+		}
+		prev = id
+		enc(entry)
+	}
+	srcPath := filepath.Join(root, "session.jsonl")
+	if err := os.WriteFile(srcPath, session.Bytes(), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	manifest := bundle.Manifest{
+		SchemaVersion: bundle.SchemaVersion, DeviceID: "dev-1", DeviceName: "laptop",
+		CapturedAt: "2026-12-29T12:00:00Z", Slot: "20261229T1200", Timezone: "UTC",
+		FullSnapshot: true, RunID: "run-cli-1", BundleIndex: 1, BundleCount: 1,
+		Sources: []bundle.Source{{ID: "pi-main", Agent: "pi", RootHint: "/root/.pi/agent/sessions"}},
+	}
+	var bundleBuf bytes.Buffer
+	_, sha, err := bundle.Pack(manifest, []bundle.FileInput{{
+		SourceID: "pi-main", Agent: "pi", RelativePath: "pi-cli-1.jsonl", Path: srcPath,
+	}}, &bundleBuf, bundle.DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	name, err := bundle.BundleName("20261229T1200", 1, sha)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(serveRoot, "dev-1", "inbox", name), bundleBuf.Bytes(), 0o640); err != nil {
+		t.Fatal(err)
+	}
+
+	code, out, errOut := captureRun(t, []string{"run", "--config", cfgPath, "--once", "--json"})
+	if code != 0 {
+		t.Fatalf("run exit=%d stderr=%s", code, errOut)
+	}
+	var summary struct {
+		Ingest struct {
+			Scanned  int `json:"scanned"`
+			Archived int `json:"archived"`
+			Jobs     int `json:"jobs"`
+		} `json:"ingest"`
+		Process struct {
+			Claimed   int `json:"claimed"`
+			Succeeded int `json:"succeeded"`
+			Failed    int `json:"failed"`
+		} `json:"process"`
+	}
+	if err := json.Unmarshal([]byte(out), &summary); err != nil {
+		t.Fatalf("decode run summary: %v\n%s", err, out)
+	}
+	if summary.Ingest.Archived != 1 || summary.Ingest.Jobs != 1 || summary.Process.Claimed != 1 || summary.Process.Succeeded != 1 || summary.Process.Failed != 0 {
+		t.Fatalf("unexpected run summary: %+v\n%s", summary, out)
+	}
+	var notePath string
+	if err := filepath.WalkDir(vault, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if d.Name() == ".git" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if strings.HasSuffix(d.Name(), ".md") {
+			notePath = path
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if notePath == "" {
+		t.Fatal("no published note found in vault")
+	}
+	note, err := os.ReadFile(notePath)
+	if err != nil {
+		t.Fatalf("read published note %s: %v", notePath, err)
+	}
+	if !strings.Contains(string(note), "[REDACTED:GITHUB_TOKEN]") || strings.Contains(string(note), "ghp_abcdefghijklmnopqrstuvwxyz1234567890") {
+		t.Fatalf("published note redaction failed:\n%s", note)
+	}
+	if log := runGitCLI(t, remote, "log", "--oneline", "main"); !strings.Contains(log, "s2o-server process dev-1") {
+		t.Fatalf("remote commit missing:\n%s", log)
+	}
+	if _, err := os.Stat(filepath.Join(vault, "unrelated-local.txt")); err != nil {
+		t.Fatalf("unrelated local file disappeared: %v", err)
+	}
+
+	code, statusOut, statusErr := captureRun(t, []string{"status", "--config", cfgPath, "--json"})
+	if code != 0 {
+		t.Fatalf("status exit=%d stderr=%s", code, statusErr)
+	}
+	var status struct {
+		Batches  int `json:"batches"`
+		RawFiles int `json:"raw_files"`
+	}
+	if err := json.Unmarshal([]byte(statusOut), &status); err != nil {
+		t.Fatalf("decode status: %v\n%s", err, statusOut)
+	}
+	if status.Batches != 1 || status.RawFiles != 1 {
+		t.Fatalf("unexpected status after run: %+v\n%s", status, statusOut)
 	}
 }
 

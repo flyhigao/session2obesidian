@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/flyhigao/session2obesidian/internal/center"
 	"github.com/flyhigao/session2obesidian/internal/ingest"
 	"github.com/flyhigao/session2obesidian/internal/store"
 )
@@ -40,6 +41,10 @@ func run(args []string) int {
 		return cmdConfigCheck(args[1:])
 	case "ingest":
 		return cmdIngest(args[1:])
+	case "process":
+		return cmdProcess(args[1:])
+	case "run":
+		return cmdRun(args[1:])
 	case "status":
 		return cmdStatus(args[1:])
 	default:
@@ -55,12 +60,16 @@ func printHelp(w io.Writer) {
 Usage:
   s2o-server config-check --config <path> [--json]
   s2o-server ingest --config <path> [--once] [--device <device-id>] [--interval 30s] [--json]
+  s2o-server process --config <path> [--once] [--batch <id>] [--interval 30s] [--json]
+  s2o-server run --config <path> [--once] [--interval 30s] [--device <device-id>] [--json]
   s2o-server status --config <path> [--json]
   s2o-server version
 
-Phase 3 commands ingest validated device bundles from serve_root/<device>/inbox,
-archive raw content by SHA256 and queue central processing jobs. process/run
-commands are added in Phase 4.
+ingest validates device bundles from serve_root/<device>/inbox, archives raw
+content by SHA256 and queues central processing jobs. process materializes
+archived raw views through the existing scan/redact/render/knowledge pipeline
+and publishes managed note paths via GitSync. run performs ingest then process
+in one loop.
 `)
 }
 
@@ -223,6 +232,187 @@ func cmdIngest(args []string) int {
 		sum, err := ing.Run(ctx, ingest.Options{DeviceID: *device})
 		if err != nil && !errors.Is(err, context.Canceled) {
 			fmt.Fprintf(os.Stderr, "s2o-server: ingest: %v\n", err)
+		} else if err == nil {
+			report(sum)
+		}
+		select {
+		case <-ctx.Done():
+			return 0
+		case <-time.After(*interval):
+		}
+	}
+}
+
+func openProcessor(configPath string) (*ingest.Config, *store.Store, *ingest.Ingester, *center.Processor, error) {
+	cfg, st, ing, err := openServer(configPath)
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
+	proc, err := center.NewProcessor(cfg, st)
+	if err != nil {
+		_ = st.Close()
+		return nil, nil, nil, nil, err
+	}
+	return cfg, st, ing, proc, nil
+}
+
+func reportProcess(sum center.Summary) {
+	for _, jr := range sum.Jobs {
+		if jr.Error != "" {
+			fmt.Printf("  %s batch=%d device=%s attempt=%d: %s\n", jr.Status, jr.BatchID, jr.DeviceID, jr.Attempts, jr.Error)
+			continue
+		}
+		files, sources := 0, 0
+		if jr.Result != nil {
+			files, sources = jr.Result.Files, jr.Result.Sources
+		}
+		fmt.Printf("  %s batch=%d device=%s files=%d sources=%d\n", jr.Status, jr.BatchID, jr.DeviceID, files, sources)
+	}
+}
+
+func cmdProcess(args []string) int {
+	fs := newFlagSet("process")
+	configPath := fs.String("config", defaultConfigPath(), "server config path")
+	once := fs.Bool("once", false, "process ready jobs once and exit")
+	batchID := fs.Int64("batch", 0, "explicitly process one ingest batch id")
+	force := fs.Bool("force", false, "with --batch, reprocess even if the job already succeeded")
+	interval := fs.Duration("interval", 30*time.Second, "poll interval when --once is not set")
+	asJSON := fs.Bool("json", false, "JSON output")
+	if help, err := parse(fs, args); err != nil {
+		return failf("%v", err)
+	} else if help {
+		printHelp(os.Stdout)
+		return 0
+	}
+	if *interval <= 0 {
+		return failf("--interval must be positive")
+	}
+	if *batchID < 0 {
+		return failf("--batch must be non-negative")
+	}
+	_, st, _, proc, err := openProcessor(*configPath)
+	if err != nil {
+		return failf("%v", err)
+	}
+	defer st.Close()
+
+	if *batchID > 0 {
+		jr, err := proc.ProcessBatch(context.Background(), *batchID, *force)
+		if *asJSON {
+			emitJSON(jr)
+		} else if err != nil {
+			fmt.Printf("process batch=%d device=%s status=%s error=%s\n", jr.BatchID, jr.DeviceID, jr.Status, jr.Error)
+		} else {
+			fmt.Printf("process batch=%d device=%s status=%s\n", jr.BatchID, jr.DeviceID, jr.Status)
+		}
+		if err != nil {
+			return failf("process: %v", err)
+		}
+		return 0
+	}
+
+	runOnce := func() (center.Summary, error) {
+		return proc.Process(context.Background(), 0)
+	}
+	report := func(sum center.Summary) {
+		if *asJSON {
+			emitJSON(sum)
+			return
+		}
+		fmt.Printf("process: recovered=%d claimed=%d succeeded=%d retried=%d failed=%d\n",
+			sum.Recovered, sum.Claimed, sum.Succeeded, sum.Retried, sum.Failed)
+		reportProcess(sum)
+	}
+	if *once {
+		sum, err := runOnce()
+		if err != nil {
+			return failf("process: %v", err)
+		}
+		report(sum)
+		return 0
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	for {
+		sum, err := proc.Process(ctx, 0)
+		if err != nil && !errors.Is(err, context.Canceled) {
+			fmt.Fprintf(os.Stderr, "s2o-server: process: %v\n", err)
+		} else if err == nil {
+			report(sum)
+		}
+		select {
+		case <-ctx.Done():
+			return 0
+		case <-time.After(*interval):
+		}
+	}
+}
+
+type runSummary struct {
+	Ingest  ingest.Summary `json:"ingest"`
+	Process center.Summary `json:"process"`
+}
+
+func cmdRun(args []string) int {
+	fs := newFlagSet("run")
+	configPath := fs.String("config", defaultConfigPath(), "server config path")
+	once := fs.Bool("once", false, "run ingest and process once and exit")
+	device := fs.String("device", "", "only ingest one device id")
+	interval := fs.Duration("interval", 30*time.Second, "poll interval when --once is not set")
+	asJSON := fs.Bool("json", false, "JSON output")
+	if help, err := parse(fs, args); err != nil {
+		return failf("%v", err)
+	} else if help {
+		printHelp(os.Stdout)
+		return 0
+	}
+	if *interval <= 0 {
+		return failf("--interval must be positive")
+	}
+	_, st, ing, proc, err := openProcessor(*configPath)
+	if err != nil {
+		return failf("%v", err)
+	}
+	defer st.Close()
+
+	runOnce := func(ctx context.Context) (runSummary, error) {
+		var sum runSummary
+		ingSum, err := ing.Run(ctx, ingest.Options{DeviceID: *device})
+		if err != nil {
+			return sum, fmt.Errorf("ingest: %w", err)
+		}
+		sum.Ingest = ingSum
+		procSum, err := proc.Process(ctx, 0)
+		if err != nil {
+			return sum, fmt.Errorf("process: %w", err)
+		}
+		sum.Process = procSum
+		return sum, nil
+	}
+	report := func(sum runSummary) {
+		if *asJSON {
+			emitJSON(sum)
+			return
+		}
+		fmt.Printf("run: ingest scanned=%d archived=%d duplicates=%d quarantined=%d jobs=%d; process claimed=%d succeeded=%d retried=%d failed=%d\n",
+			sum.Ingest.Scanned, sum.Ingest.Archived, sum.Ingest.Duplicates, sum.Ingest.Quarantined, sum.Ingest.Jobs,
+			sum.Process.Claimed, sum.Process.Succeeded, sum.Process.Retried, sum.Process.Failed)
+		reportProcess(sum.Process)
+	}
+	if *once {
+		sum, err := runOnce(context.Background())
+		if err != nil {
+			return failf("%v", err)
+		}
+		report(sum)
+		return 0
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	for {
+		sum, err := runOnce(ctx)
+		if err != nil && !errors.Is(err, context.Canceled) {
+			fmt.Fprintf(os.Stderr, "s2o-server: run: %v\n", err)
 		} else if err == nil {
 			report(sum)
 		}

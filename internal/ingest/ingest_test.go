@@ -227,6 +227,23 @@ func TestConfigValidation(t *testing.T) {
 		{"unknown-field", "schema: 1\ndevice_id: center\ntimezone: Asia/Shanghai\nserve_root: " + yamlQuote(env.serveRoot) + "\nunknown_key: 1", "unknown_key"},
 		{"negative-limit", "schema: 1\ndevice_id: center\ntimezone: Asia/Shanghai\nserve_root: " + yamlQuote(env.serveRoot) + "\nlimits:\n  max_bundle_bytes: -1", "must not be negative"},
 		{"same-dirs", "schema: 1\ndevice_id: center\ntimezone: Asia/Shanghai\nserve_root: " + yamlQuote(env.serveRoot) + "\narchive_dir: " + yamlQuote(env.archiveDir) + "\nwork_dir: " + yamlQuote(env.archiveDir), "must differ"},
+		{"unknown-sources-field", "schema: 1\ndevice_id: center\ntimezone: Asia/Shanghai\nserve_root: " + yamlQuote(env.serveRoot) + "\nsources_roots:\n  unknown_root: x", "unknown_root"},
+		{"nonempty-sources-list", "schema: 1\ndevice_id: center\ntimezone: Asia/Shanghai\nserve_root: " + yamlQuote(env.serveRoot) + "\nsources_roots:\n  - x", "must be a mapping"},
+	}
+	// The documented draft format uses `sources_roots: []`; it must load as
+	// an empty mapping without breaking strict unknown-field behavior.
+	pEmpty := filepath.Join(t.TempDir(), "empty-sources.yaml")
+	emptyBody := "schema: 1\ndevice_id: center\ntimezone: Asia/Shanghai\nserve_root: " + yamlQuote(env.serveRoot) + "\nsources_roots: []\nprojects: []\ngit: {}\n"
+	if err := os.WriteFile(pEmpty, []byte(emptyBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	emptyCfg, err := LoadConfig(pEmpty)
+	if err != nil {
+		t.Fatalf("sources_roots: [] should load: %v", err)
+	}
+	sr := emptyCfg.SourcesRoots
+	if sr.PiRoot != "" || sr.DshHome != "" || len(sr.DshHomes) != 0 || sr.AgentDump != "" || sr.AgentDumpTimeoutSeconds != 0 {
+		t.Fatalf("sources_roots: [] decoded to %+v", sr)
 	}
 	for _, tc := range invalid {
 		t.Run(tc.name, func(t *testing.T) {

@@ -1324,3 +1324,88 @@ func TestP1CScheduledScanRetriesPendingPublishWithoutNewSession(t *testing.T) {
 		t.Fatalf("pending txn should be reconciled after retry: txns=%+v err=%v", after, err)
 	}
 }
+
+func TestP1CRemoteLegacyRawNoteDoesNotBlockPublish(t *testing.T) {
+	e := setupRegressionEnv(t)
+	created := time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC)
+	writePiSession(t, e.piRoot, "2026-p1c-legacy.jsonl", "p1c-legacy", e.projectDir, created, []piMsg{
+		{id: "u1", role: "user", text: "First Go question", at: created.Add(time.Second)},
+		{id: "u2", role: "user", text: "Second SQLite question", at: created.Add(2 * time.Second)},
+		{id: "u3", role: "user", text: "Third Docker question", at: created.Add(3 * time.Second)},
+	}, nil)
+	a := e.initApp(t)
+	defer a.Close()
+	remote := initGitVault(t, e)
+	a.Cfg.Git.AutoPublish = true
+	a.Cfg.Git.RetryLimit = 2
+	a.Cfg.Git.RetryBackoffSeconds = 1
+	if res, err := a.Scan(false); err != nil || res.AutoPublish == nil || !res.AutoPublish.Pushed {
+		t.Fatalf("initial scan res=%+v err=%v", res, err)
+	}
+
+	// Another writer adds an older vault note without an s2o management block.
+	peer := filepath.Join(e.tmp, "peer-legacy")
+	peerClone(t, remote, peer)
+	legacy := filepath.Join(peer, "raw-sessions", "old-device", "legacy-note.md")
+	if err := os.MkdirAll(filepath.Dir(legacy), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(legacy, []byte("# Legacy note\n\nwritten before s2o management blocks\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitTest(t, peer, "add", "-A")
+	gitTest(t, peer, "commit", "-m", "add legacy raw note")
+	gitTest(t, peer, "push", "origin", "main")
+
+	// The local installation keeps publishing while preserving the legacy note.
+	writePiSession(t, e.piRoot, "2026-p1c-legacy.jsonl", "p1c-legacy", e.projectDir, created, []piMsg{
+		{id: "u1", role: "user", text: "First Go question", at: created.Add(time.Second)},
+		{id: "u2", role: "user", text: "Second SQLite question", at: created.Add(2 * time.Second)},
+		{id: "u3", role: "user", text: "Third Docker question", at: created.Add(3 * time.Second)},
+		{id: "u4", role: "user", text: "Fourth local update about Go", at: created.Add(4 * time.Second)},
+	}, nil)
+	res, err := a.Scan(false)
+	if err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	if res.AutoPublish == nil || !res.AutoPublish.Pushed {
+		t.Fatalf("publish with legacy remote note failed: res=%+v issues=%+v", res.AutoPublish, res.Issues)
+	}
+	legacyRel := "raw-sessions/old-device/legacy-note.md"
+	if got := gitTest(t, remote, "show", "main:"+legacyRel); !strings.Contains(got, "written before s2o management blocks") {
+		t.Fatalf("legacy note lost or changed:\n%s", got)
+	}
+}
+
+func TestP1CLegacyUntrackedProjectNotePreserved(t *testing.T) {
+	e := setupRegressionEnv(t)
+	if err := os.MkdirAll(filepath.Dir(e.projectNote), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	legacy := "# demo\n\n- old legacy index that must not be overwritten\n"
+	if err := os.WriteFile(e.projectNote, []byte(legacy), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	created := time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC)
+	writePiSession(t, e.piRoot, "2026-p1c-project.jsonl", "p1c-project", e.projectDir, created, []piMsg{
+		{id: "u1", role: "user", text: "First Go question", at: created.Add(time.Second)},
+		{id: "u2", role: "user", text: "Second SQLite question", at: created.Add(2 * time.Second)},
+		{id: "u3", role: "user", text: "Third Docker question", at: created.Add(3 * time.Second)},
+	}, nil)
+	a := e.initApp(t)
+	defer a.Close()
+	res, err := a.Scan(false)
+	if err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	if res.Conflicts != 0 || res.Archived != 1 {
+		t.Fatalf("scan res=%+v", res)
+	}
+	got, err := os.ReadFile(e.projectNote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != legacy {
+		t.Fatalf("legacy project note was overwritten:\n%s", got)
+	}
+}

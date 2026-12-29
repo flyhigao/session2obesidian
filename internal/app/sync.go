@@ -66,6 +66,7 @@ func (a *App) validateRemoteState(ctx context.Context, pub *gitsync.Publisher, r
 		ownerEpoch   int
 	}
 	localSessions := map[string]localSessionState{}
+	localPaths := map[string]bool{}
 	if a.Store != nil {
 		sessions, serr := a.Store.ListSessions()
 		if serr != nil {
@@ -76,6 +77,9 @@ func (a *App) validateRemoteState(ctx context.Context, pub *gitsync.Publisher, r
 			localSessions[s.Agent+"\x00"+s.SourceID] = localSessionState{
 				rawPath: s.RawPath, ownerDevice: s.OwnerDeviceID,
 				ownerInstall: s.OwnerInstallID, ownerEpoch: s.OwnerEpoch,
+			}
+			if s.RawPath != "" {
+				localPaths[s.RawPath] = true
 			}
 		}
 	}
@@ -89,6 +93,13 @@ func (a *App) validateRemoteState(ctx context.Context, pub *gitsync.Publisher, r
 		}
 		block, _, perr := render.ParseManagementBlock(string(raw))
 		if perr != nil {
+			// A fresh s2o installation may publish into a vault that already
+			// contains legacy pre-management-block raw notes. Leave those
+			// untracked notes alone, but never tolerate a missing block on a
+			// path this installation manages.
+			if errors.Is(perr, render.ErrManagementMissing) && !localPaths[path] {
+				continue
+			}
 			return fmt.Errorf("%s: %w", path, perr)
 		}
 		identity := block.Agent + "\x00" + block.SourceID

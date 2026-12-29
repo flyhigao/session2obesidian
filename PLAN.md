@@ -365,14 +365,15 @@ limits:
 3. [x] 测试：设备隔离路径校验、非法 manifest/路径/炸弹拒绝、重复上传不重复入库、半包忽略、配额/大小超限、归档失败不删 inbox、崩溃重跑幂等（`internal/ingest/ingest_test.go`、`internal/store/center_test.go`、`cmd/s2o-server/main_test.go`）。
 4. [x] 验收：用 Agent 真实生成的 tar.gz（20 文件，sha256 `389cab08...`）在本地 inbox 完成端到端 ingest，归档 20 文件/20 blobs/1 pending job，quarantine 0。
 
-### Phase 4：中央加工与 Git 发布
+### Phase 4：中央加工与 Git 发布（已完成 2026-12-29）
 
-1. `internal/center` 物化 raw 视图并接入现有 `app` 扫描/解析/脱敏/渲染/知识关联流程。
-2. 建立 `process_jobs` 队列、失败重试、状态查询。
-3. 复用 `internal/gitsync` 完成服务器唯一发布者提交/推送/对账/恢复。
-4. 接入标题/增强/回填/预算/人工决定服务器存储；保持 LLM 未配置时完全离线。
-5. 测试：从原始归档重建历史、脱敏规则更新回扫、重复批次幂等、坏包不进入加工、Git 远端前进重试/崩溃恢复、不覆盖无关文件、旧单机测试全部通过。
-6. 验收：上传一个 bundle 后 `s2o-server run --once` 能生成/更新 vault 笔记，并可在本地 bare Git 远端看到提交。
+1. [x] `internal/center` 物化 raw 视图并接入现有 `app` 扫描/解析/脱敏/渲染/知识关联流程。
+2. [x] 建立 `process_jobs` 队列、失败重试、状态查询。
+3. [x] 复用 `internal/gitsync` 完成服务器唯一发布者提交/推送/对账/恢复。
+4. [x] 接入标题/增强/回填/预算/人工决定服务器存储；保持 LLM 未配置时完全离线；`sources_roots: []` 等空映射/空列表配置兼容。
+5. [x] 测试：从原始归档重建历史、脱敏规则更新回扫、重复批次幂等、坏包不进入加工、Git 远端前进重试/崩溃恢复、不覆盖无关文件、标题/增强/预算/人工决定持久化、旧单机测试全部通过；CLI `run --once --json` 验收覆盖。
+6. [x] 验收：上传一个 bundle 后 `s2o-server run --once` 能生成/更新 vault 笔记，并可在本地 bare Git 远端看到提交。
+7. [x] 真实部署验收（2026-12-29）：在本机中心服务器处理真实 bundle 并成功推送 `raw-sessions/center-server/` 新笔记到 `github.com/flyhigao/obsidian_1` `main`；同时修复旧 vault 无管理块远端笔记与未跟踪旧项目页的迁移兼容问题并补回归测试。
 
 ### Phase 5：调度、部署文档与全量回归
 

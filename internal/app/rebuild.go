@@ -355,7 +355,7 @@ func (a *App) Rebuild(confirm bool, backupPath string) (*RebuildPreview, error) 
 	}
 	defer locks.Release()
 	if strings.TrimSpace(backupPath) == "" {
-		backupPath = DBPath(a.Cfg) + ".backup-" + a.now().Format("20060102T150405Z")
+		backupPath = a.stateDBPath() + ".backup-" + a.now().Format("20060102T150405Z")
 	}
 	plan, err := a.rebuildPlan(backupPath)
 	if err != nil {

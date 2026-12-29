@@ -34,6 +34,9 @@ type App struct {
 	// Now is optional and used by tests to make activity/schedule decisions
 	// deterministic. Nil means the current UTC time.
 	Now func() time.Time
+
+	dbPath    string
+	ownsStore bool
 }
 
 func (a *App) now() time.Time {
@@ -128,7 +131,50 @@ func openWithConfig(cfg *config.Config, ro bool) (*App, error) {
 			return nil, fmt.Errorf("open state database: %w", err)
 		}
 	}
-	return &App{Cfg: cfg, Store: st, Vocab: vocab, VocabRaw: raw, Rules: rules, InstallID: installID, SourceRegistry: source.DefaultRegistry(), Loc: loc}, nil
+	return &App{Cfg: cfg, Store: st, Vocab: vocab, VocabRaw: raw, Rules: rules, InstallID: installID, SourceRegistry: source.DefaultRegistry(), Loc: loc, dbPath: dbPath, ownsStore: !ro && st != nil}, nil
+}
+
+// OpenWithStore initializes an App using an already opened state store and an
+// explicit DB path. The App does not own the store and Close will leave it
+// open for the caller. This is used by the center server so processing shares
+// one durable state database with ingestion.
+func OpenWithStore(cfg *config.Config, dbPath string, st *store.Store) (*App, error) {
+	if cfg == nil {
+		return nil, errors.New("config is nil")
+	}
+	if st == nil {
+		return nil, errors.New("store is nil")
+	}
+	if strings.TrimSpace(dbPath) == "" {
+		dbPath = DBPath(cfg)
+	}
+	loc, err := time.LoadLocation(cfg.Timezone)
+	if err != nil {
+		return nil, fmt.Errorf("invalid timezone: %w", err)
+	}
+	vocab, raw, _, err := knowledge.Load(cfg.VocabPath)
+	if err != nil {
+		return nil, fmt.Errorf("load vocabulary %s: %w", cfg.VocabPath, err)
+	}
+	rules, err := redact.LoadEngine(cfg.RedactRulesPath)
+	if err != nil {
+		return nil, fmt.Errorf("load redaction rules: %w", err)
+	}
+	installID, err := ensureInstallID(cfg.ConfigDir)
+	if err != nil {
+		return nil, fmt.Errorf("initialize install id: %w", err)
+	}
+	return &App{Cfg: cfg, Store: st, Vocab: vocab, VocabRaw: raw, Rules: rules, InstallID: installID, SourceRegistry: source.DefaultRegistry(), Loc: loc, dbPath: dbPath}, nil
+}
+
+func (a *App) stateDBPath() string {
+	if a != nil && a.dbPath != "" {
+		return a.dbPath
+	}
+	if a != nil && a.Cfg != nil {
+		return DBPath(a.Cfg)
+	}
+	return ""
 }
 
 func (a *App) rulesEngine() *redact.Engine {
@@ -158,7 +204,7 @@ func (a *App) installID() string {
 }
 
 func (a *App) Close() error {
-	if a.Store != nil {
+	if a.Store != nil && a.ownsStore {
 		return a.Store.Close()
 	}
 	return nil
@@ -968,6 +1014,13 @@ func (a *App) RebuildProjectNote(projectName string) (string, bool, error) {
 	rel := render.ProjectNoteRelPath(*project)
 	changed, err := a.writeManaged(rel, "project", 0, []byte(content))
 	if err != nil {
+		// A fresh installation may process into a vault that already has
+		// legacy project notes not tracked by this state DB. Preserve them
+		// rather than treating the untracked file as a fatal conflict.
+		var ce *ConflictError
+		if errors.As(err, &ce) && ce.Reason == "existing file is not tracked by s2o" {
+			return rel, false, nil
+		}
 		return rel, false, err
 	}
 	return rel, changed, nil

@@ -16,6 +16,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/flyhigao/session2obesidian/internal/bundle"
+	"github.com/flyhigao/session2obesidian/internal/config"
 )
 
 // ConfigSchema is the supported s2o-server config schema version.
@@ -31,19 +32,88 @@ type LimitsConfig struct {
 	ManifestMaxBytes int64 `yaml:"max_manifest_bytes,omitempty"`
 }
 
+// SourcesRootsConfig holds server-side evidence roots used by the existing
+// app scanner besides the materialized device uploads. Empty values default
+// to placeholder directories under work_dir during processing.
+type SourcesRootsConfig struct {
+	PiRoot                  string   `yaml:"pi_root,omitempty"`
+	DshHome                 string   `yaml:"dsh_home,omitempty"`
+	DshHomes                []string `yaml:"dsh_homes,omitempty"`
+	AgentDump               string   `yaml:"agent_dump,omitempty"`
+	AgentDumpTimeoutSeconds int      `yaml:"agent_dump_timeout_seconds,omitempty"`
+}
+
+// UnmarshalYAML accepts both the mapping form and an empty sequence/null,
+// matching the documented draft config (`sources_roots: []`). Unknown mapping
+// keys are rejected like the rest of the strict config decoder.
+func (s *SourcesRootsConfig) UnmarshalYAML(value *yaml.Node) error {
+	if value.Kind == yaml.SequenceNode {
+		if len(value.Content) == 0 {
+			*s = SourcesRootsConfig{}
+			return nil
+		}
+		return fmt.Errorf("sources_roots must be a mapping, got sequence")
+	}
+	if value.Kind == yaml.ScalarNode && value.Tag == "!!null" {
+		*s = SourcesRootsConfig{}
+		return nil
+	}
+	if value.Kind != yaml.MappingNode {
+		return fmt.Errorf("sources_roots must be a mapping")
+	}
+	allowed := map[string]bool{
+		"pi_root": true, "dsh_home": true, "dsh_homes": true,
+		"agent_dump": true, "agent_dump_timeout_seconds": true,
+	}
+	for i := 0; i+1 < len(value.Content); i += 2 {
+		key := value.Content[i].Value
+		if !allowed[key] {
+			return fmt.Errorf("field %s not found in type ingest.SourcesRootsConfig", key)
+		}
+	}
+	type plain SourcesRootsConfig
+	var decoded plain
+	if err := value.Decode(&decoded); err != nil {
+		return err
+	}
+	*s = SourcesRootsConfig(decoded)
+	return nil
+}
+
+// ProcessConfig controls the central processing queue worker.
+type ProcessConfig struct {
+	Scheduled           bool `yaml:"scheduled,omitempty"`
+	MaxAttempts         int  `yaml:"max_attempts,omitempty"`
+	RetryBackoffSeconds int  `yaml:"retry_backoff_seconds,omitempty"`
+	StaleAfterMinutes   int  `yaml:"stale_after_minutes,omitempty"`
+}
+
 // Config is the center-server ingest configuration after validation and path
-// expansion.
+// expansion. Processing fields are optional so ingest-only P3 configurations
+// remain valid; process/run validate them before opening the vault app.
 type Config struct {
-	Schema        int          `yaml:"schema"`
-	DeviceID      string       `yaml:"device_id"`
-	DeviceName    string       `yaml:"device_name,omitempty"`
-	Timezone      string       `yaml:"timezone"`
-	ServeRoot     string       `yaml:"serve_root"`
-	StateDB       string       `yaml:"state_db,omitempty"`
-	ArchiveDir    string       `yaml:"archive_dir,omitempty"`
-	QuarantineDir string       `yaml:"quarantine_dir,omitempty"`
-	WorkDir       string       `yaml:"work_dir,omitempty"`
-	Limits        LimitsConfig `yaml:"limits,omitempty"`
+	Schema          int                      `yaml:"schema"`
+	DeviceID        string                   `yaml:"device_id"`
+	DeviceName      string                   `yaml:"device_name,omitempty"`
+	Timezone        string                   `yaml:"timezone"`
+	ServeRoot       string                   `yaml:"serve_root"`
+	StateDB         string                   `yaml:"state_db,omitempty"`
+	ArchiveDir      string                   `yaml:"archive_dir,omitempty"`
+	QuarantineDir   string                   `yaml:"quarantine_dir,omitempty"`
+	WorkDir         string                   `yaml:"work_dir,omitempty"`
+	Limits          LimitsConfig             `yaml:"limits,omitempty"`
+	VaultRepo       string                   `yaml:"vault_repo,omitempty"`
+	RawSessionsDir  string                   `yaml:"raw_sessions_dir,omitempty"`
+	VocabPath       string                   `yaml:"vocab_path,omitempty"`
+	RedactRulesPath string                   `yaml:"redact_rules_path,omitempty"`
+	SourcesRoots    SourcesRootsConfig       `yaml:"sources_roots,omitempty"`
+	Projects        []config.Project         `yaml:"projects,omitempty"`
+	Git             config.GitConfig         `yaml:"git,omitempty"`
+	TitleModel      config.TitleModelConfig  `yaml:"title_model,omitempty"`
+	Enhancement     config.EnhancementConfig `yaml:"enhancement,omitempty"`
+	Schedule        config.ScheduleConfig    `yaml:"schedule,omitempty"`
+	Activity        config.ActivityConfig    `yaml:"activity,omitempty"`
+	Process         ProcessConfig            `yaml:"process,omitempty"`
 
 	ConfigPath string         `yaml:"-"`
 	Location   *time.Location `yaml:"-"`
@@ -214,6 +284,77 @@ func (c *Config) normalize(configDir string) error {
 	}
 	if l.MaxBundleBytes <= 0 || l.MaxUnpackedBytes <= 0 || l.MaxFileBytes <= 0 || l.MaxFiles <= 0 || l.ManifestMaxBytes <= 0 {
 		return errors.New("limits must be positive")
+	}
+	if err := c.normalizeProcessing(configDir); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (c *Config) normalizeProcessing(configDir string) error {
+	var err error
+	if c.VaultRepo = strings.TrimSpace(c.VaultRepo); c.VaultRepo != "" {
+		c.VaultRepo, err = resolvePath(c.VaultRepo, configDir)
+		if err != nil {
+			return fmt.Errorf("vault_repo: %w", err)
+		}
+	}
+	c.RawSessionsDir = strings.TrimSpace(c.RawSessionsDir)
+	if strings.TrimSpace(c.VocabPath) != "" {
+		c.VocabPath, err = resolvePath(c.VocabPath, configDir)
+		if err != nil {
+			return fmt.Errorf("vocab_path: %w", err)
+		}
+	}
+	if strings.TrimSpace(c.RedactRulesPath) != "" {
+		c.RedactRulesPath, err = resolvePath(c.RedactRulesPath, configDir)
+		if err != nil {
+			return fmt.Errorf("redact_rules_path: %w", err)
+		}
+	}
+	for name, raw := range map[string]*string{
+		"pi_root": &c.SourcesRoots.PiRoot, "dsh_home": &c.SourcesRoots.DshHome, "agent_dump": &c.SourcesRoots.AgentDump,
+	} {
+		*raw = strings.TrimSpace(*raw)
+		if *raw != "" {
+			*raw, err = resolvePath(*raw, configDir)
+			if err != nil {
+				return fmt.Errorf("sources_roots.%s: %w", name, err)
+			}
+		}
+	}
+	for i := range c.SourcesRoots.DshHomes {
+		c.SourcesRoots.DshHomes[i] = strings.TrimSpace(c.SourcesRoots.DshHomes[i])
+		if c.SourcesRoots.DshHomes[i] != "" {
+			c.SourcesRoots.DshHomes[i], err = resolvePath(c.SourcesRoots.DshHomes[i], configDir)
+			if err != nil {
+				return fmt.Errorf("sources_roots.dsh_homes[%d]: %w", i, err)
+			}
+		}
+	}
+	for i := range c.Projects {
+		p := &c.Projects[i]
+		p.Name = strings.TrimSpace(p.Name)
+		p.Path = strings.TrimSpace(p.Path)
+		p.ProjectNote = strings.TrimSpace(p.ProjectNote)
+		if p.Path != "" && !filepath.IsAbs(p.Path) {
+			p.Path, err = resolvePath(p.Path, configDir)
+			if err != nil {
+				return fmt.Errorf("projects[%d].path: %w", i, err)
+			}
+		}
+	}
+	if c.Process.MaxAttempts < 0 || c.Process.RetryBackoffSeconds < 0 || c.Process.StaleAfterMinutes < 0 {
+		return errors.New("process settings must not be negative")
+	}
+	if c.Process.MaxAttempts == 0 {
+		c.Process.MaxAttempts = 3
+	}
+	if c.Process.RetryBackoffSeconds == 0 {
+		c.Process.RetryBackoffSeconds = 30
+	}
+	if c.Process.StaleAfterMinutes == 0 {
+		c.Process.StaleAfterMinutes = 30
 	}
 	return nil
 }

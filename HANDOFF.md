@@ -4,11 +4,24 @@
 - 目标：把下一步开发迁移到常开的中心服务器，改为“设备轻量采集上传 + 服务器统一加工”的架构。
 - 本文件不包含任何 API Key、Git Token、WebDAV Token 或真实会话内容。新环境请重新生成凭证。
 
+## 最新进展（2026-12-29）
+
+- P2 设备端 Agent 已完成并提交：`8f5bf73 feat: add cross-platform device agent and bundle protocol`（Linux/macOS/Windows 交叉编译通过）。
+- P3 服务器接收与原始归档已完成并提交：`6ff005c feat: implement center server ingest and raw archive (P3)`。
+- P4 中央加工与 Git 发布已完成并实测（代码提交见 `git log`；P3 基线 `6ff005c`）：
+  - `internal/center/`：物化 raw 视图、`process_jobs` 队列/重试、调用现有 `app` 扫描/脱敏/渲染/知识关联、`gitsync` 提交推送与远端对账恢复。
+  - `internal/store/queue.go` 及中心存储方法：标题、增强、预算、人工决定、回填 run 持久化。
+  - 配置兼容 `sources_roots: []`，LLM 未配置时完全离线。
+  - 真实部署验收：中心服务器配置 `/etc/s2o-server/config.yaml`，处理来自 `dev-1` 的真实 bundle（20 文件，sha256 `389cab08...`），生成 14 个新 session 笔记到 `/var/lib/s2o/vault/raw-sessions/center-server/`，成功推送到 `github.com/flyhigao/obsidian_1` `main`（commit `ef95bb6`，随后清理临时项目页 `91c0d3b`）；`s2o-server status --json` 显示 batch `processed`、job `succeeded`、20 raw files/blobs，再次 `run --once` 无重复处理。
+  - 实测发现并修复两个旧 vault 迁移兼容问题：`validateRemoteState` 不再因远端旧版无管理块 raw 笔记阻塞推送；`RebuildProjectNote` 遇到未由当前 state DB 管理的旧项目页时保留而不覆盖（均补回归测试）。
+  - 验证通过：`go test -count=1 ./...`、`go vet ./...`、`go build ./...`。
+- 下一步按 `PLAN.md` 进入 Phase 5：调度/部署文档、运维说明与全量回归（含 `go test -race ./...`）。
+
 ## 1. 源码仓库与基线
 
 - 仓库：`https://github.com/flyhigao/session2obesidian.git`（SSH：`git@github.com:flyhigao/session2obesidian.git`）
 - 分支：`main`
-- 当前基线提交：`193cc7e feat: implement P1 stage 3/4 auto-publish, retries, enhancement and backfill`
+- 当前基线提交：P3 `6ff005c`；P4 改动已提交到 `main`（见 `git log`）
 - Go 模块：`github.com/flyhigao/session2obesidian`
 - Go 版本：`go 1.25.5`
 - 本地原工作目录：`/home/gao/agent/session2obesidian`（仅作记录，新开发在中心服务器重新克隆）
