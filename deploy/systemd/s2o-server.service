@@ -1,0 +1,28 @@
+[Unit]
+Description=Session2Obsidian center server (ingest + process)
+After=network-online.target s2o-dufs.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=s2o
+Group=s2o
+WorkingDirectory=/var/lib/s2o
+EnvironmentFile=-/etc/s2o-server/s2o-server.env
+ExecStart=/usr/local/bin/s2o-server run --config /etc/s2o-server/config.yaml --interval 30s
+Restart=on-failure
+RestartSec=10s
+TimeoutStopSec=30s
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/s2o
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

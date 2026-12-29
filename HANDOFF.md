@@ -1,10 +1,10 @@
 # session2obesidian 中心服务器开发交接
 
-- 交接日期：2026-12-29
+- 交接日期：2026-12-30
 - 目标：把下一步开发迁移到常开的中心服务器，改为“设备轻量采集上传 + 服务器统一加工”的架构。
 - 本文件不包含任何 API Key、Git Token、WebDAV Token 或真实会话内容。新环境请重新生成凭证。
 
-## 最新进展（2026-12-29）
+## 最新进展（2026-12-30）
 
 - P2 设备端 Agent 已完成并提交：`8f5bf73 feat: add cross-platform device agent and bundle protocol`（Linux/macOS/Windows 交叉编译通过）。
 - P3 服务器接收与原始归档已完成并提交：`6ff005c feat: implement center server ingest and raw archive (P3)`。
@@ -29,13 +29,20 @@
   - 生产 `/etc/s2o-server/config.yaml` 已启用 `taxonomy.enabled: true`（备份 `/etc/s2o-server/config.yaml.pre-taxonomy.bak`）；真实模型（`http://172.20.16.90:8080/v1-openai` / `zxai`）`tags rebuild --all` 已跑通 14/14 会话、0 failed；首次 3 例非严格 JSON 失败已通过重试修复；2026-12-30 进一步将模型输出改为不需要 JSON 转义的简单文本行协议 `tags-v4`（`TAG|...` / `FINAL|...`），并全量重建验证（备份 `rebuild-20261230-014239`：14/14 成功、0 failed、35 条标签，session 7 恢复 2 条标签）。14 篇 raw note frontmatter 已更新为语义标签。
   - 相关测试：`go test ./...`、`go vet ./...`、`go build ./cmd/s2o-agent ./cmd/s2o-server` 通过；新增 `internal/taxonomy/taxonomy_test.go`、`internal/tagging/tagging_test.go`、`internal/render/tags_test.go`。
 - 文档已更新：`design.md` 增加中心服务器模式与 Phase 4.2 最新实现状态，`UC.md` 增加 UC-23/A27 与 Phase 4.2 实现，`PLAN.md` 增加 Phase 4.1/4.2 并记录生产回填，`HANDOFF.md` 记录本状态。
-- 下一步：`PLAN.md` Phase 5 调度/部署文档、运维说明与全量回归（含 `go test -race ./...`），审核并提交/推送当前代码、文档与 vault 标签变更。
+- Phase 5 部署与运维已完成并真实验收（2026-12-30）：
+  - 新增 `deploy/systemd/s2o-server.service`，已安装到 `/etc/systemd/system/s2o-server.service` 并以 `s2o` 用户 enable/start；`ExecStart=/usr/local/bin/s2o-server run --config /etc/s2o-server/config.yaml --interval 30s`。服务日志确认 `run` 每次成功扫描/处理。`/etc/s2o-server/{config.yaml,vocab.yaml,install_id}` 为 `root:s2o 0640`，`/var/lib/s2o/{archive,quarantine,vault,work,state.db,s2o.lock}` 归 `s2o:s2o`，`/var/lib/s2o/.ssh` 已配置并验证 `git ls-remote origin`。
+  - 新增 `deploy/nginx/s2o-webdav.conf`，已安装到本机 `/srv/nginx/conf.d/` 并通过 `webgate` 容器 `nginx -t`/reload；`/etc/frp/frpc.toml` 的 `s2o_webdav` 已从 `localPort=8790` 改为 `80`，frpc 已重启。实测 `Host: s2o.codet.net` 到 `http://127.0.0.1/dav/dev-1/` 返回 dufs 401（没有绕过 nginx），DELETE 返回 405；nginx 监听 `0.0.0.0:80`，dufs 仅 `127.0.0.1:8790`。
+  - 新增 `scripts/backup-center.sh`（SQLite 在线 backup API + archive tar.gz + vault tar.gz + config 副本 + SHA256SUMS，默认保留 5 份、支持 `--dry-run`、`--keep`、`-c`），已真实运行验证：备份 `backup-20261230-022102`，`vault-head.txt` 正确记录 vault HEAD `5f152e4...`，SQLite `integrity_check=ok`，归档内容与 SHA256SUMS 校验通过；root 运行备份不会改写 vault `.git/index`。
+  - 新增 `deploy/README.md`：中心服务器部署/权限/systemd/SSH、nginx+frpc 边界、设备 Agent Linux/macOS/Windows 安装与调度（`schedule install/uninstall` 默认 dry-run，`--apply` 才生效）、备份恢复、日志、quarantine、配额/保留、WebDAV Token/标题模型 Key/Git Deploy Key 轮换与验收清单。
+  - Phase 5 回归全部通过：`go test -count=1 ./...`、`go test -race -count=1 ./...`、`go vet ./...`、`go build ./...`。
+  - 本机仍有两个已知前置边界：生产 `dufs` 继续由 `s2o-dufs.service` 运行；`frps` 公网入口/证书依赖外部服务，本机无法直接重配，已在部署文档中列为验收项/边界。
+- 下一步：Phase 5 部署文件、运维脚本与文档随本轮代码提交/推送（基线 `32c1902` 之后）；后续按 `deploy/README.md` 定期备份、监控 journald/磁盘并轮换临时复用的 Git SSH key。
 
 ## 1. 源码仓库与基线
 
 - 仓库：`https://github.com/flyhigao/session2obesidian.git`（SSH：`git@github.com:flyhigao/session2obesidian.git`）
 - 分支：`main`
-- 当前基线提交：最新相关提交 `b51e81e`（P2 `8f5bf73`、P3 `6ff005c`、P4 `7c56a86` 及标题/命名/词表修复均已提交到 `main`）
+- 当前基线提交：Phase 4.2 基线 `32c1902`（P2 `8f5bf73`、P3 `6ff005c`、P4 `7c56a86` 及标题/命名/词表/标签修复均已提交到 `main`）；Phase 5 部署与文档提交见 `git log`
 - Go 模块：`github.com/flyhigao/session2obesidian`
 - Go 版本：`go 1.25.5`
 - 本地原工作目录：`/home/gao/agent/session2obesidian`（仅作记录，新开发在中心服务器重新克隆）
@@ -46,7 +53,7 @@
 git clone https://github.com/flyhigao/session2obesidian.git
 cd session2obesidian
 git checkout main
-git log -1 --oneline   # 以最新提交为准，最近相关提交 b51e81e
+git log -1 --oneline   # 以最新提交为准，Phase 5 开始前基线 b51e81e → Phase 4.2 基线 32c1902
 go test -count=1 ./...
 go vet ./...
 ```
@@ -95,13 +102,13 @@ go vet ./...
 
 ### 当前环境边界（重要）
 
-以下内容在现有实现中**尚未真实启用或验证**，只是代码和隔离测试通过：
+截至 2026-12-30 的真实状态：
 
-- 未安装/启用真实每日本地定时任务
-- 未连接真实外部 LLM 或发送真实会话
-- 未在真实两台机器之间做 knowledge vault 交接
-- 未在 macOS/Windows 实机验证；现有测试主要在 Linux
-- 未把现有本机 `~/.config/s2o/config.yaml`、SQLite 或 vault 数据提交到源码仓库
+- 中心服务器已使用真实配置和凭证完成部署：systemd 常驻服务、dufs/WebDAV、nginx/frpc、SQLite/archive/vault、真实 LLM（局域网兼容端点 `http://172.20.16.90:8080/v1-openai` 的 `zxai`，用于标题和标签）均已启用；备份脚本已实测。
+- 设备端 Agent 的调度安装/卸载逻辑通过单测与测试覆盖，Linux/macOS/Windows 下载/安装与调度命令见 `deploy/README.md`；尚未在三类真实设备上逐一验收调度触发。
+- 单机模式默认仍不启用外部模型或自动调度；跨两台真实设备的 knowledge vault 交接未做真实验收。
+- `frps` 公网入口、TLS 证书和外部网络路由由当前主机之外的服务负责；只能在主机侧确认 frpc 指向 nginx:80、dufs 仅绑定回环，不能在本机修改 frps 服务端配置。
+- 没有把本机配置、SQLite、vault 或凭证提交到源码仓库；源码仓库只包含部署模板、脚本和文档。
 
 不要把原设备的配置文件、数据库、Git 凭证直接复制进新仓库。中心服务器应使用新生成的配置和凭证（推荐环境变量或仅本机权限文件）。
 
@@ -276,13 +283,13 @@ go build ./...
 
 ## 7. 接手提示词（可直接给中心服务器上的开发助手）
 
-> 请先阅读 `/path/to/session2obesidian/HANDOFF.md`、`design.md`、`UC.md` 和 `PLAN.md`，确认 `git log -1` 为最新提交 `b51e81e` 或其后兼容版本。项目已完成中心服务器模式 P2–P4：设备端 `s2o-agent` 通过 WebDAV 上传 tar.gz+manifest，服务器 `s2o-server` 归档、加工并作为唯一发布者推送知识库；标题/命名/词表修复已完成。当前按 `PLAN.md` 推进 Phase 5：systemd/部署文档、设备 Agent 安装说明、运维备份与全量回归（含 `go test -race ./...`）；不要重复实现已完成协议，除非用户明确要求变更。
+> 请先阅读 `/path/to/session2obesidian/HANDOFF.md`、`design.md`、`UC.md` 和 `PLAN.md`，确认 `git log -1` 为最新提交 `32c1902`（Phase 4.2 基线）或其后兼容版本。项目已完成中心服务器模式 P2–P4、Phase 4.2 语义标签与 Phase 5 部署/运维：设备端 `s2o-agent` 通过 WebDAV 上传 tar.gz+manifest，服务器 `s2o-server` 归档、加工并作为唯一发布者推送知识库；部署、备份和故障处理见 `deploy/README.md`。后续不要重复实现已完成协议，除非用户明确要求变更。
 
 ## 8. 交接检查清单
 
-- [x] 源码已推送到 `main`：最新相关提交 `b51e81e`（P2 `8f5bf73`、P3 `6ff005c`、P4 `7c56a86` 及后续修复）
+- [x] 源码已推送到 `main`：Phase 4.2 基线 `32c1902`（P2 `8f5bf73`、P3 `6ff005c`、P4 `7c56a86` 及后续修复）；Phase 5 部署/文档提交见 `git log`
 - [x] `design.md`、`UC.md`、`REQ.md`、`PLAN.md` 在源码仓库内且已同步中心服务器模式与最新标题/命名/词表规则
 - [x] 当前全量测试、竞态检测、vet、build 通过
-- [x] 本文件记录了中心化目标、WebDAV 方案、12:00/00:00 调度和下一步 Phase 5 任务
+- [x] 本文件记录了中心化目标、WebDAV 方案、12:00/00:00 调度和 Phase 5 运维入口
 - [x] 中心服务器已使用 `/etc/s2o-server/config.yaml` 与独立凭证完成真实部署验证
-- [x] P2–P4 中心模式已实现并验收；下一步是 Phase 5 部署运维文档与回归
+- [x] P2–P4、Phase 4.2 与 Phase 5 已实现并验收；部署/运维文档见 `deploy/README.md`

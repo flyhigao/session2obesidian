@@ -1,7 +1,7 @@
 # session2obesidian 中心服务器模式开发计划
 
-- 日期：2026-12-29（最近更新：标题/设备命名/词表别名修复完成并同步设计文档）
-- 仓库基线：`f53e852`（`HANDOFF.md` 交接提交，代码基线 `193cc7e`；后续 P4 及修复提交见 `git log`，最新相关提交 `b51e81e`）
+- 日期：2026-12-30（最近更新：Phase 4.2 标签行协议、Phase 5 部署与运维文档完成）
+- 仓库基线：`f53e852`（`HANDOFF.md` 交接提交，代码基线 `193cc7e`；Phase 4.2 代码基线 `32c1902`，Phase 5 部署与文档提交见 `git log`）
 - 工作目录：`/home/gao/session2obesidian`
 - 目标：在现有单机实现基础上，增加“轻量设备 Agent + 中心服务器接收与统一加工”模式。设备只负责扫描原始日志并打包上传；中心服务器负责归档、解析、脱敏、渲染、知识关联、模型增强、回填和唯一知识库 Git 发布。
 
@@ -394,7 +394,7 @@ limits:
 2. [x] DeepSeek 标题请求发送 `thinking: {"type":"disabled"}`，保持 `max_tokens=128`，修复 reasoning token 耗尽输出导致空标题；非 DeepSeek 端点不改变请求。
 3. [x] 新增 `s2o retitle --config ... --session ...` 与 `s2o-server retitle --config ... --device ... --session ...`，重生成标题但不改变 raw 路径/锚点；`s2o-server` 已对 14 个真实会话重生成并同步推送 vault。
 4. [x] 词表 `data-sync` 移除 `同步`/`sync` 别名，当前版本 2，修复 JSON `"sync": false` 误触发知识标签；相关测试通过。
-5. [x] 全量 `go test ./...`、竞态/构建验证按需复跑；最新提交 `703bde7`、`40baa43`、`32ba2a9`、`b51e81e`。
+5. [x] 全量 `go test ./...`、竞态/构建验证按需复跑；标题/命名/词表/标签相关提交 `703bde7`、`40baa43`、`32ba2a9`、`b51e81e`、`6422aba`、`32c1902`；Phase 5 最新全量 `go test -count=1 ./...`、`go test -race -count=1 ./...`、`go vet ./...`、`go build ./...` 均通过。
 
 ### Phase 4.2：外部技术/主题库与语义标签（已完成 2026-12-29）
 
@@ -430,19 +430,19 @@ limits:
   - [x] 真实网络同步验证（2026-12-29）：taxonomy `2026.10.7` 1467 项 + GitHub topics 1286 项，合并 179 项，存储 2500 项；版本 `tech:2026.10.7+topics:661c2d84+ce0a88e8ec70`；1 条 `qiskit` frontmatter 重复键告警被跳过。
   - [x] 真实模型标签回填与生产配置启用（2026-12-29）：`/etc/s2o-server/config.yaml` 已启用 `taxonomy.enabled: true`（备份 `/etc/s2o-server/config.yaml.pre-taxonomy.bak`）；新流程 `tags rebuild --all` 首次 3 个会话因模型返回非严格 JSON 失败，加入重试与更大输出预算后复跑 14/14 成功、0 failed；生产 `session_tech_tags` 已写入 role/action/evidence_refs。2026-12-30 针对本地模型 JSON 引号易出错，输出协议升级为 `tags-v4` 简单文本行（`TAG|...` / `FINAL|...`，无 JSON 转义），并修复模型给 quote 外层加双引号导致证据被丢弃的问题；第二次全量重建（备份 `rebuild-20261230-014239`）`tags-v4` 14/14 成功、0 failed、共 35 条标签，session 7 恢复 2 条标签，vault 已自动提交并推送。
 
-### Phase 5：调度、部署文档与全量回归
+### Phase 5：调度、部署文档与全量回归（2026-12-30 完成）
 
-1. `s2o-server.service`、`s2o-server.timer`（或常驻服务）配置；当前服务器以 `s2o` 用户运行。
-2. 设备 Agent 的计划任务安装/卸载（含 dry-run）与部署文档。
+1. [x] `s2o-server.service`（常驻 `s2o-server run --config /etc/s2o-server/config.yaml --interval 30s`，`s2o` 用户）已安装到 `/etc/systemd/system/s2o-server.service`、启用并运行；`s2o-dufs.service` 仅监听 `127.0.0.1:8790`。配置/数据目录权限、`/var/lib/s2o/.ssh` 与 `s2o` 用户 Git SSH 已配置并验证。
+2. [x] 设备 Agent 计划任务安装/卸载（默认 dry-run，`schedule install/uninstall --apply`）已实现并在 `deploy/README.md` 写明 Linux systemd user timer、macOS LaunchAgents、Windows Task Scheduler 步骤。
 3. [x] 更新 `design.md` 中心服务器章节、`UC.md` 阶段实现与用例、`HANDOFF.md` 状态、`PLAN.md` 勾选进度。
-4. 运维说明：目录权限、备份（state.db、archive、vault）、日志、quarantine 处理、配额/保留策略、Token 轮换；公网 nginx 放行 `PUT/MOVE/HEAD/OPTIONS` 并确认 frps vhost 端口不可绕过 nginx。
-5. 全量验收命令：
+4. [x] 运维说明已落盘 `deploy/README.md` 与 `scripts/backup-center.sh`：目录权限、在线 SQLite + archive + vault 备份（dry-run/保留期/校验/恢复）、日志、quarantine 处理、配额/保留策略、Token/API Key/SSH 轮换；公网 nginx 配置 `deploy/nginx/s2o-webdav.conf` 仅放行 `GET/HEAD/OPTIONS/PUT/MOVE`（实测无凭证到达 dufs 返回 401，DELETE 返回 405），frpc `s2o_webdav` 已从 `8790` 改到 nginx:80。
+5. [x] 全量验收命令（2026-12-30）：
 
 ```bash
-go test -count=1 ./...
-go test -race ./...
-go vet ./...
-go build ./...
+go test -count=1 ./...      # PASS
+go test -race -count=1 ./... # PASS
+go vet ./...                # PASS
+go build ./...              # PASS
 ```
 
 ## 5. 首轮开发顺序（按文件落地）

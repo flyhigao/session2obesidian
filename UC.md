@@ -14,6 +14,8 @@
 
 **Phase 4.2 外部标签库与语义标签当前实现（2026-12-29）：** 新增 `s2o-server taxonomy sync --config <cfg>` 同步 `technology-taxonomy` 与 `github/explore` topics 到本地 `tech_taxonomy` 表（`技术/<规范名>`、`主题/<规范名>`；已实测 2500 条、版本 `tech:2026.10.7+topics:661c2d84+ce0a88e8ec70`）；新增 `s2o-server tags rebuild --config <cfg> (--all | --session <id>)` 触发模型按证据重生成标签。标签流程不做关键词候选预选：分块自由抽取 → 校验 message_id 与原文 quote → 丢弃 mention/阈值不足 → 跨块合并 → 基于标题/用户目标/候选最终筛选；输出 role/action/evidence_refs，未知技术落入 model-extension，限额 `max_primary_tags=5`/`max_supporting_tags=3`，chunk/final 均缓存，非 `TAG|`/`FINAL|` 行格式最多自动重试两次。`scan` 仅在 taxonomy 启用或已有标签时使用 `session_tech_tags` 写 frontmatter `tags`，失败保留旧笔记标签并记录 issue，不阻塞会话归档。`taxonomy.enabled` 默认 false；生产配置已启用且真实模型 `tags rebuild --all` 14/14 成功（`tags-v4` 行协议，0 failed、35 条标签，备份 `rebuild-20261230-014239`）。
 
+**Phase 5 部署与运维当前实现（2026-12-30）：** 中心服务器已安装并启用 `s2o-server.service`（`s2o` 用户，30s run 循环），配置/数据目录权限与 `s2o` Git SSH 已验证；WebDAV 入口为 `frpc -> nginx:80 -> dufs 127.0.0.1:8790`，nginx 仅放行 `GET/HEAD/OPTIONS/PUT/MOVE`（无凭证返回 401、DELETE 返回 405）。新增 `deploy/README.md` 覆盖中心部署、设备 Agent Linux/macOS/Windows 调度与安装、备份恢复、日志、quarantine、配额/保留和 Token/API Key/SSH 轮换；`scripts/backup-center.sh` 支持在线 SQLite 备份、archive/vault 打包、SHA256SUMS、dry-run/保留期。Phase 5 全量 `go test -count=1 ./...`、`go test -race -count=1 ./...`、`go vet ./...`、`go build ./...` 通过。
+
 **目标：每个 AI Session 终身对应一篇可持续更新的 Obsidian 日志。** 在五台开发机本地采集、清洗、脱敏和归档；同一项目可跨设备、跨 Agent 查阅，同一知识点可跨项目追溯到原始讨论。
 
 本版取代 `REQ.md` 中的 Pi 插件限定、示例文件名及 Git 操作顺序。原“轻量拆分”仅指不同会话不合并：同一会话不按日期或大小分卷。当前交付为用例和验收约定，不表示软件、远程仓库或模型服务已部署。
