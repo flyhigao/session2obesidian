@@ -64,7 +64,7 @@ func openTagTestStore(t *testing.T, entries []store.TechTaxonomyEntry) (*store.S
 func testTagger(st *store.Store, client Completer) *Tagger {
 	cfg := config.TaxonomyConfig{
 		Enabled: true, MaxChunkRunes: 12000, MaxPrimaryTags: 5, MaxSupportingTags: 3,
-		MinConfidence: 0.5, PromptVersion: "tags-v3",
+		MinConfidence: 0.5, PromptVersion: "tags-v4",
 	}
 	fallback := config.TitleModelConfig{BaseURL: "http://example.invalid/v1", Model: "fake", TimeoutSeconds: 10}
 	return New(st, cfg, fallback, Options{Client: client})
@@ -76,19 +76,15 @@ func TestGenerateUsesSemanticExtractionEvidenceAndFinalScreening(t *testing.T) {
 	st, id := openTagTestStore(t, testEntries())
 	fake := &fakeCompleter{reply: func(system, _ string) (string, error) {
 		if isFinalPrompt(system) {
-			return `{"tags":[
-				{"canonical_id":"tech_go","role":"primary","action":"develop","confidence":0.96,"evidence":[{"message_id":"m1","quote":"Go 和 PostgreSQL 部署在 Linux 上"}]},
-				{"canonical_id":"tech_pg","role":"supporting","action":"configure","confidence":0.9,"evidence":[{"message_id":"m2","quote":"再接 Postgres"}]},
-				{"canonical_id":"gh_topic:obsidian","role":"supporting","action":"mention","confidence":0.99,"evidence":[{"message_id":"m1","quote":"偶尔看 Obsidian 笔记"}]}
-			]}`, nil
+			return `FINAL|tech_go|primary|develop|0.96|m1|"Go 和 PostgreSQL 部署在 Linux 上"
+FINAL|tech_pg|supporting|configure|0.9|m2|再接 Postgres
+FINAL|gh_topic:obsidian|supporting|mention|0.99|m1|偶尔看 Obsidian 笔记`, nil
 		}
-		return `{"tags":[
-			{"name":"Golang","kind":"technology","role":"primary","action":"develop","confidence":0.96,"evidence":[{"message_id":"m1","quote":"Go 和 PostgreSQL 部署在 Linux 上"}]},
-			{"name":"Postgres","kind":"technology","role":"supporting","action":"configure","confidence":0.9,"evidence":[{"message_id":"m2","quote":"再接 Postgres"}]},
-			{"name":"Linux","kind":"technology","role":"supporting","action":"mention","confidence":0.99,"evidence":[{"message_id":"m1","quote":"部署在 Linux"}]},
-			{"name":"Obsidian","kind":"topic","role":"supporting","action":"mention","confidence":0.99,"evidence":[{"message_id":"m1","quote":"偶尔看 Obsidian 笔记"}]},
-			{"name":"Go","kind":"technology","role":"primary","action":"develop","confidence":0.99,"evidence":[{"message_id":"m1","quote":"not in message"}]}
-		]}`, nil
+		return `TAG|Golang|technology|primary|develop|0.96|m1|Go 和 PostgreSQL 部署在 Linux 上
+TAG|Postgres|technology|supporting|configure|0.9|m2|再接 Postgres
+TAG|Linux|technology|supporting|mention|0.99|m1|部署在 Linux
+TAG|Obsidian|topic|supporting|mention|0.99|m1|偶尔看 Obsidian 笔记
+TAG|Go|technology|primary|develop|0.99|m1|not in message`, nil
 	}}
 	tg := testTagger(st, fake)
 	res, err := tg.Generate(context.Background(), id, "src-1", false)
@@ -142,13 +138,11 @@ func TestGenerateCreatesExtensionEntryAndEnforcesLimits(t *testing.T) {
 	st, id := openTagTestStore(t, testEntries())
 	fake := &fakeCompleter{reply: func(system, _ string) (string, error) {
 		if isFinalPrompt(system) {
-			return `{"tags":[{"name":"OpenWrt","role":"primary","action":"configure","confidence":0.92,"evidence":[{"message_id":"m2","quote":"Golang 写服务"}]}]}`, nil
+			return `FINAL|OpenWrt|primary|configure|0.92|m2|Golang 写服务`, nil
 		}
-		return `{"tags":[
-			{"name":"OpenWrt","kind":"technology","role":"primary","action":"configure","confidence":0.92,"evidence":[{"message_id":"m2","quote":"Golang 写服务"}]},
-			{"name":"Linux","role":"primary","action":"configure","confidence":0.8,"evidence":[{"message_id":"m1","quote":"部署在 Linux"}]},
-			{"name":"Postgres","role":"supporting","action":"debug","confidence":0.7,"evidence":[{"message_id":"m2","quote":"再接 Postgres"}]}
-		]}`, nil
+		return `TAG|OpenWrt|technology|primary|configure|0.92|m2|Golang 写服务
+TAG|Linux|technology|primary|configure|0.8|m1|部署在 Linux
+TAG|Postgres|technology|supporting|debug|0.7|m2|再接 Postgres`, nil
 	}}
 	tg := testTagger(st, fake)
 	res, err := tg.Generate(context.Background(), id, "src-1", false)
@@ -176,7 +170,10 @@ func TestGenerateCreatesExtensionEntryAndEnforcesLimits(t *testing.T) {
 func TestGenerateFailureRecordsErrorAndKeepsOldTags(t *testing.T) {
 	st, id := openTagTestStore(t, testEntries())
 	good := &fakeCompleter{reply: func(system, _ string) (string, error) {
-		return `{"tags":[{"name":"Go","role":"primary","action":"develop","confidence":0.9,"evidence":[{"message_id":"m1","quote":"我们后端用 Go"}]}]}`, nil
+		if isFinalPrompt(system) {
+			return `FINAL|tech_go|primary|develop|0.9|m1|我们后端用 Go`, nil
+		}
+		return `TAG|Go|technology|primary|develop|0.9|m1|我们后端用 Go`, nil
 	}}
 	tg := testTagger(st, good)
 	if _, err := tg.Generate(context.Background(), id, "src-1", false); err != nil {
@@ -205,13 +202,13 @@ func TestGenerateFailureRecordsErrorAndKeepsOldTags(t *testing.T) {
 
 func TestParseChunkResponseDropsUnsupportedEvidenceAndMention(t *testing.T) {
 	r := newResolver(testEntries())
-	full := map[string]string{"m1": normalizeEvidenceText("部署在 Linux 上，使用 Go 和 Postgres")}
-	raw := "```json\n{\"tags\":[" +
-		`{"name":"Go","role":"primary","action":"develop","confidence":0,"evidence":[{"message_id":"m1","quote":"使用 Go"}]},` +
-		`{"name":"Linux","role":"supporting","action":"mention","confidence":0.9,"evidence":[{"message_id":"m1","quote":"部署在 Linux"}]},` +
-		`{"name":"Postgres","role":"supporting","action":"configure","confidence":0.9,"evidence":[{"message_id":"m1","quote":"fake quote"}]},` +
-		`{"name":"Obsidian","role":"supporting","action":"configure","confidence":0.9,"evidence":[{"message_id":"m1","quote":"使用 Go"}]}` +
-		"]}\n```"
+	full := map[string]string{"m1": normalizeEvidenceText("部署在 Linux 上，使用 \"Go\" 和 Postgres | 备注")}
+	raw := "```\n" +
+		`TAG|Go|technology|primary|develop|0|m1|使用 "Go" 和 Postgres | 备注
+TAG|Linux|technology|supporting|mention|0.9|m1|部署在 Linux
+TAG|Postgres|technology|supporting|configure|0.9|m1|fake quote
+TAG|Obsidian|topic|supporting|configure|0.9|m1|使用 "Go"` +
+		"\n```"
 	out, err := parseChunkResponse(raw, map[string]bool{"m1": true}, full, r, 0.5)
 	if err != nil || len(out) != 2 {
 		t.Fatalf("out=%+v err=%v", out, err)
@@ -219,7 +216,7 @@ func TestParseChunkResponseDropsUnsupportedEvidenceAndMention(t *testing.T) {
 	if out[0].CanonicalID != "tech_go" || out[0].Confidence != 0.7 || out[1].Tag != "主题/Obsidian" {
 		t.Fatalf("out=%+v", out)
 	}
-	if _, err := parseChunkResponse("not json", map[string]bool{"m1": true}, full, r, 0.5); err == nil {
+	if _, err := parseChunkResponse("not a tag line", map[string]bool{"m1": true}, full, r, 0.5); err == nil {
 		t.Fatal("expected parse error")
 	}
 }
@@ -250,13 +247,13 @@ func TestBuildChunksSplitsLongMessagesAndKeepsIDs(t *testing.T) {
 	}
 }
 
-func TestCompleteAndParseRetriesMalformedJSON(t *testing.T) {
+func TestCompleteAndParseRetriesMalformedLineFormat(t *testing.T) {
 	fake := &fakeCompleter{}
 	fake.reply = func(_, _ string) (string, error) {
 		if fake.calls == 1 {
-			return "not json", nil
+			return "not a tag line", nil
 		}
-		return `{"tags":[{"name":"Go","role":"primary","action":"develop","confidence":0.9,"evidence":[{"message_id":"m1","quote":"我们后端用 Go"}]}]}`, nil
+		return `TAG|Go|technology|primary|develop|0.9|m1|我们后端用 Go`, nil
 	}
 	r := newResolver(testEntries())
 	full := map[string]string{"m1": normalizeEvidenceText("我们后端用 Go")}
@@ -274,7 +271,7 @@ func TestCompleteAndParseRetriesMalformedJSON(t *testing.T) {
 	if calls != 2 || fake.calls != 2 || len(parsed) != 1 || parsed[0].Tag != "技术/Go" {
 		t.Fatalf("calls=%d fake=%d parsed=%+v raw=%q", calls, fake.calls, parsed, raw)
 	}
-	if !strings.Contains(fake.lastUsr, "上一次输出不是严格合法 JSON") {
+	if !strings.Contains(fake.lastUsr, "上一次输出格式不正确") || !strings.Contains(fake.lastUsr, "TAG|name") {
 		t.Fatalf("retry prompt missing correction: %q", fake.lastUsr)
 	}
 }

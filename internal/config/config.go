@@ -211,7 +211,7 @@ func (t *TaxonomyConfig) Validate(fallback TitleModelConfig) error {
 	}
 	t.PromptVersion = strings.TrimSpace(t.PromptVersion)
 	if t.PromptVersion == "" {
-		t.PromptVersion = "tags-v3"
+		t.PromptVersion = "tags-v4"
 	}
 	if t.MaxChunkRunes < 0 {
 		return errors.New("config: taxonomy.max_chunk_runes must be >= 0")

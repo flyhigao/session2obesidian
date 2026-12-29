@@ -407,28 +407,28 @@ limits:
   - 规范化键特殊处理 `C#`/`C++`/`.NET`/`F#`/`ASP.NET`/`Node.js`/`Objective-C`，避免 `C`/`C#`/`C++` 因去标点合并成同一实体。
 - 持久化（`internal/store` 迁移，schema version 6）：`tech_taxonomy`（条目、source、canonical_id、别名、tag、版本等）、`session_tech_tags`（按会话保存 canonical_id、name、tag、source、category、role、action、evidence、evidence_refs_json、confidence）、`session_tag_state`（source_hash、taxonomy_version、prompt_version、model、status、error）、`tag_generation_cache`（按 chunk/final 输入缓存原始模型输出）。同步替换 taxonomy 在一个事务内完成但保留 `source=model-extension` 的机器学习条目；生成失败只写 `status=error`，保留旧标签。
 - 抽取流程（`internal/taxonomy`、`internal/tagging`，符合“语义抽取 + 证据校验 + 最终筛选”方案，不做关键词候选预选）：
-  - 会话消息按 `max_chunk_runes` 分块，每块 prompt 让模型自由抽取实际工作对象（`name/kind/role/action/confidence/evidence`），`role` 为 primary/supporting，`action` 为 develop/configure/deploy/debug/design/migrate/operate/test/other；
-  - 分块结果再做一次最终筛选：模型看到标题、用户目标摘录和带证据候选，只能从候选中选择 `canonical_id`，删除仅提及、比较、背景或过泛标签，按 `max_primary_tags`（默认 5）+ `max_supporting_tags`（默认 3）限额；
+  - 会话消息按 `max_chunk_runes` 分块，每块 prompt 让模型用简单文本行自由抽取实际工作对象（每行 `TAG|name|kind|role|action|confidence|message_id|quote`；不用 JSON），`role` 为 primary/supporting，`action` 为 develop/configure/deploy/debug/design/migrate/operate/test/other；
+  - 分块结果再做一次最终筛选：模型看到标题、用户目标摘录和带证据候选，以简单行 `FINAL|canonical_id|role|action|confidence|message_id|quote` 输出，只能从候选中选择 `canonical_id`，删除仅提及、比较、背景或过泛标签，按 `max_primary_tags`（默认 5）+ `max_supporting_tags`（默认 3）限额；
   - 证据校验：`evidence` 必须含当前 chunk 内真实 message_id，`quote` 必须是该消息原文去空白小写后的连续子串（<=120 字符）；`mention`/`compare`/`background` 动作与低于 `min_confidence` 的标签丢弃；同 canonical_id 合并并保留去重证据；
   - 映射外部库：按名称/显示名/别名/tag 解析，优先级 technology-taxonomy > github-explore > model-extension；未知技术自动建立 `ext:tech:<sha12>`/`ext:topic:<sha12>` 的 `model-extension` 条目并持久化（`技术/<Name>` 或 `主题/<Name>`）；
   - 缓存：chunk 命中键包含 prompt/taxonomy/model 版本与 chunk 文本；final 命中键还包含标题、用户目标和候选；显式 rebuild 也优先用缓存；
-  - JSON 纠错：模型返回非严格 JSON 时同一请求最多自动重试两次（附加解析错误，chunk/final 输出上限分别 1800/2400 tokens），避免本地小模型偶发未转义引号或截断导致整会话失败；
+  - 行格式纠错：模型没有输出合法 `TAG|` / `FINAL|` 文本行时同一请求最多自动重试两次（附加解析错误，chunk/final 输出上限分别 1800/2400 tokens）；行格式不使用 JSON，quote 可包含双引号和竖线，避免本地小模型因原文引号转义/截断导致整会话失败；
   - `session_tag_state` 与当前 source_hash、taxonomy_version、prompt_version、model 不一致时判定需要重新生成，重复扫描幂等。
 - 渲染与扫描集成：
   - `render.RenderRawNote` 的 `Tags` 非 nil 时直接用其写 frontmatter `tags`（去重、trim，空切片保持空，不回退旧 matches）；`tags` 为 nil 时保留旧 matches 行为；`tech_stack`/`topics` 仍由既有概念匹配投影；
   - `app.renderSessionContent` 从 `session_tech_tags` 读取标签；taxonomy 开启或存在标签时写 `tags`；
   - `scan` 对新会话和标签过期的既有会话生成标签后渲染；`scan` 结果统计 `tags_generated/tags_failed/tag_llm_calls/tag_cache_hits`；标签失败不阻塞会话归档/渲染，旧标签保留；`scan --preview` 不调用模型；
   - 既有会话 fast-path 条件加入标签是否需要更新，标签过期时走完整更新流程（先保存新消息再生成标签再渲染）。
-- 配置（`title_model` 同构字段，可覆盖 fallback 标题模型）：`taxonomy.enabled`（默认 false）、`tech_taxonomy_release`、`tech_taxonomy_url`、`github_explore_ref`、`github_explore_url`、`base_url`、`model`、`api_key`/`api_key_env`、`timeout_seconds`、`tls_insecure_skip_verify`、`chat_template_kwargs`、`prompt_version`（默认 `tags-v3`）、`max_chunk_runes`（默认 12000）、`max_primary_tags`（默认 5）、`max_supporting_tags`（默认 3）、`min_confidence`（默认 0.6）。`taxonomy` 未配置模型时继承 `title_model`；启用时校验模型配置。
+- 配置（`title_model` 同构字段，可覆盖 fallback 标题模型）：`taxonomy.enabled`（默认 false）、`tech_taxonomy_release`、`tech_taxonomy_url`、`github_explore_ref`、`github_explore_url`、`base_url`、`model`、`api_key`/`api_key_env`、`timeout_seconds`、`tls_insecure_skip_verify`、`chat_template_kwargs`、`prompt_version`（默认 `tags-v4`）、`max_chunk_runes`（默认 12000）、`max_primary_tags`（默认 5）、`max_supporting_tags`（默认 3）、`min_confidence`（默认 0.6）。`taxonomy` 未配置模型时继承 `title_model`；启用时校验模型配置。
 - CLI：
   - `s2o-server taxonomy sync --config <path> [--json]`：下载并原子替换外部库；
   - `s2o-server tags rebuild --config <path> (--all | --session <id>) [--json]`：对指定会话/全部会话强制重生成标签并重渲染 raw note/项目页（强制模式仍复用 chunk 缓存）。
 - 验证：
   - [x] `internal/taxonomy` 单测：合并、别名、C/C#/C++ 区分、topic 标签、HTTP sync。
-  - [x] `internal/tagging` 单测：自由抽取/最终筛选、证据 message_id 与 quote 校验、role/action/confidence、extension 落盘、缓存命中、跳过、失败保留旧标签、长消息分块、JSON 纠错重试。
+  - [x] `internal/tagging` 单测：自由抽取/最终筛选、证据 message_id 与 quote 校验、role/action/confidence、extension 落盘、缓存命中、跳过、失败保留旧标签、长消息分块、行格式纠错重试。
   - [x] `internal/render` 单测：显式 Tags 覆盖旧 match tags，空切片不回退，nil 保留旧行为。
   - [x] 真实网络同步验证（2026-12-29）：taxonomy `2026.10.7` 1467 项 + GitHub topics 1286 项，合并 179 项，存储 2500 项；版本 `tech:2026.10.7+topics:661c2d84+ce0a88e8ec70`；1 条 `qiskit` frontmatter 重复键告警被跳过。
-  - [x] 真实模型标签回填与生产配置启用（2026-12-29）：`/etc/s2o-server/config.yaml` 已启用 `taxonomy.enabled: true`（备份 `/etc/s2o-server/config.yaml.pre-taxonomy.bak`）；新流程 `tags rebuild --all` 首次 3 个会话因模型返回非严格 JSON 失败，加入严格 JSON 重试与更大输出预算后复跑 14/14 成功、0 failed；生产 `session_tech_tags` 已写入 role/action/evidence_refs，vault 14 篇 raw note 已更新为 `tags-v3` 语义标签。
+  - [x] 真实模型标签回填与生产配置启用（2026-12-29）：`/etc/s2o-server/config.yaml` 已启用 `taxonomy.enabled: true`（备份 `/etc/s2o-server/config.yaml.pre-taxonomy.bak`）；新流程 `tags rebuild --all` 首次 3 个会话因模型返回非严格 JSON 失败，加入重试与更大输出预算后复跑 14/14 成功、0 failed；生产 `session_tech_tags` 已写入 role/action/evidence_refs。2026-12-30 针对本地模型 JSON 引号易出错，输出协议升级为 `tags-v4` 简单文本行（`TAG|...` / `FINAL|...`，无 JSON 转义），并修复模型给 quote 外层加双引号导致证据被丢弃的问题；第二次全量重建（备份 `rebuild-20261230-014239`）`tags-v4` 14/14 成功、0 failed、共 35 条标签，session 7 恢复 2 条标签，vault 已自动提交并推送。
 
 ### Phase 5：调度、部署文档与全量回归
 
