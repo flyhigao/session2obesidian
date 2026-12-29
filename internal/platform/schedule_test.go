@@ -279,3 +279,33 @@ func TestEnableScheduleReportsBackendFailure(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildSchedulePlanCustomTaskArgs(t *testing.T) {
+	linuxSpec := baseSpec(t)
+	linuxSpec.TaskArgs = []string{"run"}
+	linuxPlan, err := BuildSchedulePlan("linux", linuxSpec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(linuxPlan.Files[0].Content), "ExecStart=/opt/s2o/bin/s2o run --config "+linuxSpec.ConfigPath) {
+		t.Fatalf("linux custom args missing:\n%s", linuxPlan.Files[0].Content)
+	}
+	darwinSpec := baseSpec(t)
+	darwinSpec.TaskArgs = []string{"run"}
+	darwinPlan, err := BuildSchedulePlan("darwin", darwinSpec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(darwinPlan.Files[0].Content), "<string>run</string>") {
+		t.Fatalf("darwin custom args missing:\n%s", darwinPlan.Files[0].Content)
+	}
+	winSpec := baseSpec(t)
+	winSpec.TaskArgs = []string{"run"}
+	winPlan, err := BuildSchedulePlan("windows", winSpec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body := decodeUTF16LEWithBOM(t, winPlan.Files[0].Content); !strings.Contains(body, "run --config") {
+		t.Fatalf("windows custom args missing:\n%s", body)
+	}
+}

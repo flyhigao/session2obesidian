@@ -53,8 +53,12 @@ type SchedulePlan struct {
 
 // ScheduleSpec contains the inputs shared by all OS scheduler backends.
 type ScheduleSpec struct {
-	Executable      string
-	ConfigPath      string
+	Executable string
+	ConfigPath string
+	// TaskArgs is the subcommand placed before --config. It defaults to
+	// ["scan", "--scheduled"] for the standalone s2o binary; the agent uses
+	// ["run"].
+	TaskArgs        []string
 	IntervalMinutes int
 	HomeDir         string
 	ConfigHome      string
@@ -101,6 +105,11 @@ func (s ScheduleSpec) normalized() (ScheduleSpec, error) {
 	}
 	s.Executable = filepath.Clean(exe)
 	s.ConfigPath = filepath.Clean(cfg)
+	if len(s.TaskArgs) == 0 {
+		s.TaskArgs = []string{"scan", "--scheduled"}
+	} else {
+		s.TaskArgs = append([]string(nil), s.TaskArgs...)
+	}
 	if s.IntervalMinutes == 0 {
 		s.IntervalMinutes = DefaultIntervalMinutes
 	}
@@ -151,11 +160,17 @@ func BuildSchedulePlan(goos string, spec ScheduleSpec) (SchedulePlan, error) {
 
 func buildLinuxPlan(s ScheduleSpec) SchedulePlan {
 	unitDir := filepath.Join(s.ConfigHome, "systemd", "user")
+	execArgs := make([]string, 0, len(s.TaskArgs)+3)
+	execArgs = append(execArgs, systemdArg(s.Executable))
+	for _, arg := range s.TaskArgs {
+		execArgs = append(execArgs, systemdArg(arg))
+	}
+	execArgs = append(execArgs, "--config", systemdArg(s.ConfigPath))
 	service := "[Unit]\n" +
 		"Description=Session2Obsidian scheduled scan\n\n" +
 		"[Service]\n" +
 		"Type=oneshot\n" +
-		"ExecStart=" + systemdArg(s.Executable) + " scan --scheduled --config " + systemdArg(s.ConfigPath) + "\n"
+		"ExecStart=" + strings.Join(execArgs, " ") + "\n"
 	timer := "[Unit]\n" +
 		"Description=Session2Obsidian scheduled scan every " + strconv.Itoa(s.IntervalMinutes) + " minutes\n\n" +
 		"[Timer]\n" +
@@ -199,7 +214,8 @@ func systemdArg(s string) string {
 func buildDarwinPlan(s ScheduleSpec) SchedulePlan {
 	agentsDir := filepath.Join(s.HomeDir, "Library", "LaunchAgents")
 	plistPath := filepath.Join(agentsDir, DarwinLabel+".plist")
-	args := []string{s.Executable, "scan", "--scheduled", "--config", s.ConfigPath}
+	args := append([]string{s.Executable}, s.TaskArgs...)
+	args = append(args, "--config", s.ConfigPath)
 	var b strings.Builder
 	b.WriteString("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
 	b.WriteString("<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n")
@@ -246,6 +262,18 @@ func buildWindowsPlan(s ScheduleSpec) SchedulePlan {
 	}
 	start := s.Now.Format("2006-01-02T15:04:05Z")
 	interval := fmt.Sprintf("PT%dM", s.IntervalMinutes)
+	taskArgs := make([]string, 0, len(s.TaskArgs))
+	for _, arg := range s.TaskArgs {
+		if strings.ContainsAny(arg, " \t\"'") {
+			taskArgs = append(taskArgs, `"`+strings.ReplaceAll(arg, `"`, `\"`)+`"`)
+		} else {
+			taskArgs = append(taskArgs, arg)
+		}
+	}
+	taskArgsText := strings.Join(taskArgs, " ")
+	if taskArgsText != "" {
+		taskArgsText += " "
+	}
 	xmlText := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
@@ -295,11 +323,11 @@ func buildWindowsPlan(s ScheduleSpec) SchedulePlan {
   <Actions Context="Author">
     <Exec>
       <Command>%s</Command>
-      <Arguments>scan --scheduled --config &quot;%s&quot;</Arguments>
+      <Arguments>%s--config &quot;%s&quot;</Arguments>
     </Exec>
   </Actions>
 </Task>
-`, xmlEscape(user), start, interval, xmlEscape(user), xmlEscape(s.Executable), xmlEscape(s.ConfigPath))
+`, xmlEscape(user), start, interval, xmlEscape(user), xmlEscape(s.Executable), xmlEscape(taskArgsText), xmlEscape(s.ConfigPath))
 	taskXML := utf16LEWithBOM(xmlText)
 	return SchedulePlan{
 		GOOS: "windows",
