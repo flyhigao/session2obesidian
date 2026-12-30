@@ -884,6 +884,11 @@ func parseFinalResponse(raw string, candidates []store.SessionTechTag, fullTexts
 }
 
 func normalizeEvidenceText(s string) string {
+	// Models frequently drop Markdown emphasis/code markers when quoting a
+	// message (for example "**原因**" becomes "原因"). Removing the markers
+	// from both sides keeps evidence validation strict about the actual words
+	// while tolerating formatting differences.
+	s = strings.NewReplacer("*", "", "`", "", "~", "").Replace(s)
 	return strings.ToLower(strings.Join(strings.Fields(strings.TrimSpace(s)), " "))
 }
 

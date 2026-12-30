@@ -221,6 +221,16 @@ TAG|Obsidian|topic|supporting|configure|0.9|m1|使用 "Go"` +
 	}
 }
 
+func TestParseChunkResponseAcceptsMarkdownQuoteDifference(t *testing.T) {
+	r := newResolver(testEntries())
+	full := map[string]string{"m1": normalizeEvidenceText("**原因找到了：不是 `models.json` 的问题**")}
+	raw := "TAG|Go|technology|primary|debug|0.9|m1|原因找到了：不是 models.json 的问题"
+	out, err := parseChunkResponse(raw, map[string]bool{"m1": true}, full, r, 0.5)
+	if err != nil || len(out) != 1 {
+		t.Fatalf("out=%+v err=%v", out, err)
+	}
+}
+
 func TestBuildChunksSplitsLongMessagesAndKeepsIDs(t *testing.T) {
 	msgs := []store.Message{
 		{MessageID: "a", Role: "user", RedactedText: strings.Repeat("测", 1200)},
