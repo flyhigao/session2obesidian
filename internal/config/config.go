@@ -70,6 +70,7 @@ type TitleModelConfig struct {
 	TimeoutSeconds     int            `yaml:"timeout_seconds,omitempty" json:"timeout_seconds,omitempty"`
 	InsecureSkipVerify bool           `yaml:"tls_insecure_skip_verify,omitempty" json:"tls_insecure_skip_verify,omitempty"`
 	ChatTemplateKwargs map[string]any `yaml:"chat_template_kwargs,omitempty" json:"chat_template_kwargs,omitempty"`
+	ReasoningEffort    string         `yaml:"reasoning_effort,omitempty" json:"reasoning_effort,omitempty"`
 }
 
 // Enabled reports whether any title model setting is present.
@@ -103,6 +104,7 @@ func (t *TitleModelConfig) Validate() error {
 	t.Model = strings.TrimSpace(t.Model)
 	t.APIKey = strings.TrimSpace(t.APIKey)
 	t.APIKeyEnv = strings.TrimSpace(t.APIKeyEnv)
+	t.ReasoningEffort = strings.ToLower(strings.TrimSpace(t.ReasoningEffort))
 	if t.BaseURL == "" {
 		return errors.New("config: title_model.base_url is required when title_model is configured")
 	}
@@ -177,6 +179,9 @@ type TaxonomyConfig struct {
 	MaxPrimaryTags      int            `yaml:"max_primary_tags,omitempty" json:"max_primary_tags,omitempty"`
 	MaxSupportingTags   int            `yaml:"max_supporting_tags,omitempty" json:"max_supporting_tags,omitempty"`
 	MinConfidence       float64        `yaml:"min_confidence,omitempty" json:"min_confidence,omitempty"`
+	ReasoningEffort     string         `yaml:"reasoning_effort,omitempty" json:"reasoning_effort,omitempty"`
+	ChunkMaxTokens      int            `yaml:"chunk_max_tokens,omitempty" json:"chunk_max_tokens,omitempty"`
+	FinalMaxTokens      int            `yaml:"final_max_tokens,omitempty" json:"final_max_tokens,omitempty"`
 }
 
 // EffectiveModel merges taxonomy model settings over the title model fallback.
@@ -211,6 +216,9 @@ func (t *TaxonomyConfig) EffectiveModel(fallback TitleModelConfig) TitleModelCon
 	if t.ChatTemplateKwargs != nil {
 		m.ChatTemplateKwargs = t.ChatTemplateKwargs
 	}
+	if effort := strings.TrimSpace(t.ReasoningEffort); effort != "" {
+		m.ReasoningEffort = effort
+	}
 	return m
 }
 
@@ -244,6 +252,19 @@ func (t *TaxonomyConfig) Validate(fallback TitleModelConfig) error {
 	t.PromptVersion = strings.TrimSpace(t.PromptVersion)
 	if t.PromptVersion == "" {
 		t.PromptVersion = "tags-v4"
+	}
+	t.ReasoningEffort = strings.ToLower(strings.TrimSpace(t.ReasoningEffort))
+	if t.ChunkMaxTokens < 0 {
+		return errors.New("config: taxonomy.chunk_max_tokens must be >= 0")
+	}
+	if t.ChunkMaxTokens == 0 {
+		t.ChunkMaxTokens = 1800
+	}
+	if t.FinalMaxTokens < 0 {
+		return errors.New("config: taxonomy.final_max_tokens must be >= 0")
+	}
+	if t.FinalMaxTokens == 0 {
+		t.FinalMaxTokens = 2400
 	}
 	if t.MaxChunkRunes < 0 {
 		return errors.New("config: taxonomy.max_chunk_runes must be >= 0")

@@ -72,6 +72,36 @@ func testTagger(st *store.Store, client Completer) *Tagger {
 
 func isFinalPrompt(system string) bool { return strings.Contains(system, "最终审核员") }
 
+func TestModelLabelTracksReasoningAndTokenSettings(t *testing.T) {
+	cfg := config.TaxonomyConfig{
+		Enabled: true, ReasoningEffort: "low", ChunkMaxTokens: 8192, FinalMaxTokens: 4096,
+		ChatTemplateKwargs: map[string]any{"enable_thinking": true},
+	}
+	fallback := config.TitleModelConfig{BaseURL: "http://example.invalid/v1", Model: "fake"}
+	a := New(nil, cfg, fallback, Options{})
+	first := a.modelLabel()
+	if !strings.Contains(first, "reasoning=low") || !strings.Contains(first, "chunk_tokens=8192") || !strings.Contains(first, "final_tokens=4096") {
+		t.Fatalf("label=%q", first)
+	}
+	cfg.ReasoningEffort = "xhigh"
+	b := New(nil, cfg, fallback, Options{})
+	if second := b.modelLabel(); second == first {
+		t.Fatalf("reasoning change did not change label: %q", second)
+	}
+	cfg.ReasoningEffort = "low"
+	cfg.ChunkMaxTokens = 16384
+	c := New(nil, cfg, fallback, Options{})
+	if third := c.modelLabel(); third == first {
+		t.Fatalf("max_tokens change did not change label: %q", third)
+	}
+	cfg.ChunkMaxTokens = 8192
+	cfg.ChatTemplateKwargs = map[string]any{"enable_thinking": false}
+	d := New(nil, cfg, fallback, Options{})
+	if fourth := d.modelLabel(); fourth == first {
+		t.Fatalf("chat_template_kwargs change did not change label: %q", fourth)
+	}
+}
+
 func TestGenerateUsesSemanticExtractionEvidenceAndFinalScreening(t *testing.T) {
 	st, id := openTagTestStore(t, testEntries())
 	fake := &fakeCompleter{reply: func(system, _ string) (string, error) {

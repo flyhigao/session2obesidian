@@ -102,6 +102,7 @@ func (a *App) generateSessionTitle(conversation []llm.ConversationMessage) (stri
 	}
 	client := llm.NewClientWithFallbacks(a.Cfg.TitleModel.BaseURL, a.Cfg.TitleModel.FallbackBaseURLs, a.Cfg.TitleModel.Model, key, timeout, a.Cfg.TitleModel.InsecureSkipVerify)
 	client.ChatTemplateKwargs = a.Cfg.TitleModel.ChatTemplateKwargs
+	client.ReasoningEffort = a.Cfg.TitleModel.ReasoningEffort
 	title, err := client.SummarizeConversationTitle(context.Background(), conversation)
 	if err != nil {
 		log.Printf("s2o: title model failed: %v", err)

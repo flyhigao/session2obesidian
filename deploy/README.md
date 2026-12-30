@@ -394,7 +394,10 @@ s2o-server status --config /etc/s2o-server/config.yaml --json
 **标题/标签模型回退**
 
 - `title_model.fallback_base_urls` 可配置多个 OpenAI 兼容端点；服务按 `base_url` → 各 fallback 顺序尝试，全部失败时停止本次模型任务并记录错误，不做本地内容回退。
-- 本机当前主端点 `https://zxai.codet.net/v1-openai`，备用 `http://172.20.16.90:8080/v1-openai`，模型 `zxai`，`chat_template_kwargs.enable_thinking: false`。`taxonomy` 未单独配置 `base_url` 时继承 `title_model` 的端点链。
+- 本机当前主端点 `https://zxai.codet.net/v1-openai`，备用 `http://172.20.16.90:8080/v1-openai`，模型 `zxai`。`taxonomy` 未单独配置 `base_url` 时继承 `title_model` 的端点链。
+- 标题生成仍使用 `title_model.chat_template_kwargs.enable_thinking: false` 且 `max_tokens=128`，避免推理耗尽短标题预算。
+- 标签生成可在 `taxonomy` 中单独覆盖 `chat_template_kwargs`、`reasoning_effort`、`chunk_max_tokens`、`final_max_tokens` 和 `timeout_seconds`。本机当前启用标签 thinking：`enable_thinking: true`、`reasoning_effort: low`、`chunk_max_tokens: 8192`、`final_max_tokens: 8192`、`timeout_seconds: 600`。
+- 实测 `reasoning_effort` 支持 `low`/`high`/`xhigh`（`medium` 会被端点拒绝）；8192 预算下 `low` 可完成 4/4 chunk，`high`/`xhigh` 仍可能截断或返回空正文，若使用它们需把 `chunk_max_tokens` 提高到 16384 并接受更长时间。调用仍按 `base_url` → fallback 顺序尝试，全部失败时记录错误并停止本次模型任务。
 
 **Git SSH Deploy Key**
 

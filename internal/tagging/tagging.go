@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -112,7 +113,31 @@ func (t *Tagger) modelLabel() string {
 	for _, fb := range t.model.FallbackBaseURLs {
 		parts = append(parts, strings.TrimSpace(fb))
 	}
-	return strings.Join(parts, ",") + "|" + strings.TrimSpace(t.model.Model)
+	label := strings.Join(parts, ",") + "|" + strings.TrimSpace(t.model.Model)
+	if effort := strings.ToLower(strings.TrimSpace(t.model.ReasoningEffort)); effort != "" {
+		label += "|reasoning=" + effort
+	}
+	if len(t.model.ChatTemplateKwargs) > 0 {
+		// JSON marshaling sorts map keys, keeping the fingerprint deterministic.
+		if raw, err := json.Marshal(t.model.ChatTemplateKwargs); err == nil {
+			label += "|kwargs=" + string(raw)
+		}
+	}
+	return fmt.Sprintf("%s|chunk_tokens=%d|final_tokens=%d", label, t.chunkMaxTokens(), t.finalMaxTokens())
+}
+
+func (t *Tagger) chunkMaxTokens() int {
+	if t.cfg.ChunkMaxTokens > 0 {
+		return t.cfg.ChunkMaxTokens
+	}
+	return 1800
+}
+
+func (t *Tagger) finalMaxTokens() int {
+	if t.cfg.FinalMaxTokens > 0 {
+		return t.cfg.FinalMaxTokens
+	}
+	return 2400
 }
 
 func (t *Tagger) completer() (Completer, error) {
@@ -125,6 +150,7 @@ func (t *Tagger) completer() (Completer, error) {
 	}
 	client := llm.NewClientWithFallbacks(t.model.BaseURL, t.model.FallbackBaseURLs, t.model.Model, key, time.Duration(t.model.TimeoutSeconds)*time.Second, t.model.InsecureSkipVerify)
 	client.ChatTemplateKwargs = t.model.ChatTemplateKwargs
+	client.ReasoningEffort = t.model.ReasoningEffort
 	t.client = client
 	return t.client, nil
 }
@@ -252,7 +278,7 @@ func (t *Tagger) Generate(ctx context.Context, sessionID int64, sourceHash strin
 				return fail(fmt.Errorf("parse cached tag response: %w", err))
 			}
 		} else {
-			err = t.completeAndParse(ctx, client, system, user, 1800, func(out string) error {
+			err = t.completeAndParse(ctx, client, system, user, t.chunkMaxTokens(), func(out string) error {
 				var perr error
 				parsed, perr = parseChunkResponse(out, chunk.messageIDs, fullTexts, resolver, t.cfg.MinConfidence)
 				return perr
@@ -293,7 +319,7 @@ func (t *Tagger) Generate(ctx context.Context, sessionID int64, sourceHash strin
 				return fail(fmt.Errorf("parse cached final tag response: %w", err))
 			}
 		} else {
-			err = t.completeAndParse(ctx, client, system, user, 2400, func(out string) error {
+			err = t.completeAndParse(ctx, client, system, user, t.finalMaxTokens(), func(out string) error {
 				var perr error
 				finalTags, perr = parseFinalResponse(out, candidates, fullTexts, t.cfg.MinConfidence)
 				return perr

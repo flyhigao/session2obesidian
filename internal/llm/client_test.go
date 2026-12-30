@@ -169,6 +169,31 @@ func TestChatTemplateKwargsForwarded(t *testing.T) {
 	}
 }
 
+func TestCompleteForwardsReasoningEffortAndLargeMaxTokens(t *testing.T) {
+	var got chatRequest
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(body, &got)
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"ok"}}]}`)
+	}))
+	defer srv.Close()
+	c := NewClient(srv.URL, "zxai", "key", 5*time.Second, false)
+	c.ReasoningEffort = "xhigh"
+	out, err := c.Complete(context.Background(), "sys", "user", 16384)
+	if err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	if out != "ok" {
+		t.Fatalf("out=%q", out)
+	}
+	if got.MaxTokens != 16384 {
+		t.Fatalf("max_tokens=%d want 16384", got.MaxTokens)
+	}
+	if got.ReasoningEffort != "xhigh" {
+		t.Fatalf("reasoning_effort=%q want xhigh", got.ReasoningEffort)
+	}
+}
+
 func TestCompleteFallsBackToSecondEndpoint(t *testing.T) {
 	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadGateway)

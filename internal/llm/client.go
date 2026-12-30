@@ -54,6 +54,7 @@ type Client struct {
 	Model              string
 	APIKey             string
 	ChatTemplateKwargs map[string]any
+	ReasoningEffort    string
 	HTTPClient         *http.Client
 }
 
@@ -102,6 +103,7 @@ type chatRequest struct {
 	MaxTokens          int            `json:"max_tokens,omitempty"`
 	Thinking           *thinkingMode  `json:"thinking,omitempty"`
 	ChatTemplateKwargs map[string]any `json:"chat_template_kwargs,omitempty"`
+	ReasoningEffort    string         `json:"reasoning_effort,omitempty"`
 }
 
 type thinkingMode struct {
@@ -197,6 +199,7 @@ func (c *Client) SummarizeConversationTitle(ctx context.Context, conversation []
 		Temperature:        0.2,
 		MaxTokens:          128,
 		ChatTemplateKwargs: c.ChatTemplateKwargs,
+		ReasoningEffort:    c.ReasoningEffort,
 	}
 	content, err := c.completeChat(ctx, reqBody, "title model")
 	if err != nil {
@@ -545,9 +548,6 @@ func (c *Client) Complete(ctx context.Context, system, user string, maxTokens in
 	if maxTokens <= 0 {
 		maxTokens = 1024
 	}
-	if maxTokens > 4096 {
-		maxTokens = 4096
-	}
 	reqBody := chatRequest{
 		Model: c.Model,
 		Messages: []chatMessage{
@@ -557,6 +557,7 @@ func (c *Client) Complete(ctx context.Context, system, user string, maxTokens in
 		Temperature:        0.1,
 		MaxTokens:          maxTokens,
 		ChatTemplateKwargs: c.ChatTemplateKwargs,
+		ReasoningEffort:    c.ReasoningEffort,
 	}
 	return c.completeChat(ctx, reqBody, "model")
 }

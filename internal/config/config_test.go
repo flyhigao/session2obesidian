@@ -171,6 +171,45 @@ func TestValidateTitleModel(t *testing.T) {
 	}
 }
 
+func TestTaxonomyReasoningAndMaxTokenConfig(t *testing.T) {
+	title := TitleModelConfig{BaseURL: "https://example.test/v1", Model: "m", APIKey: "k", ReasoningEffort: " HIGH "}
+	if err := title.Validate(); err != nil {
+		t.Fatalf("title Validate: %v", err)
+	}
+	if title.ReasoningEffort != "high" {
+		t.Fatalf("title reasoning_effort=%q want high", title.ReasoningEffort)
+	}
+	tax := TaxonomyConfig{Enabled: true, ReasoningEffort: "LOW", ChunkMaxTokens: 8192, FinalMaxTokens: 4096}
+	if err := tax.Validate(title); err != nil {
+		t.Fatalf("taxonomy Validate: %v", err)
+	}
+	if tax.ChunkMaxTokens != 8192 || tax.FinalMaxTokens != 4096 || tax.ReasoningEffort != "low" {
+		t.Fatalf("taxonomy tokens/effort=%d/%d/%q", tax.ChunkMaxTokens, tax.FinalMaxTokens, tax.ReasoningEffort)
+	}
+	eff := tax.EffectiveModel(title)
+	if eff.ReasoningEffort != "low" || eff.BaseURL != title.BaseURL || eff.Model != title.Model {
+		t.Fatalf("effective model=%+v", eff)
+	}
+	inherited := TaxonomyConfig{Enabled: true}
+	if err := inherited.Validate(title); err != nil {
+		t.Fatalf("inherited Validate: %v", err)
+	}
+	if inherited.ChunkMaxTokens != 1800 || inherited.FinalMaxTokens != 2400 {
+		t.Fatalf("defaults chunk=%d final=%d", inherited.ChunkMaxTokens, inherited.FinalMaxTokens)
+	}
+	if got := inherited.EffectiveModel(title).ReasoningEffort; got != "high" {
+		t.Fatalf("inherited reasoning_effort=%q want high", got)
+	}
+	bad := TaxonomyConfig{ChunkMaxTokens: -1}
+	if err := bad.Validate(title); err == nil || !strings.Contains(err.Error(), "chunk_max_tokens") {
+		t.Fatalf("negative chunk_max_tokens error=%v", err)
+	}
+	bad = TaxonomyConfig{FinalMaxTokens: -1}
+	if err := bad.Validate(title); err == nil || !strings.Contains(err.Error(), "final_max_tokens") {
+		t.Fatalf("negative final_max_tokens error=%v", err)
+	}
+}
+
 func TestTitleModelResolveAPIKey(t *testing.T) {
 	t.Setenv("S2O_TEST_TITLE_KEY", "from-env")
 	tm := TitleModelConfig{APIKey: "direct", APIKeyEnv: "S2O_TEST_TITLE_KEY"}
