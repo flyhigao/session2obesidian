@@ -341,11 +341,17 @@ done
 # GitSync only stages paths known to the fresh DB, so old raw-session and
 # project-note deletions must be committed explicitly before the fresh rebuild.
 CLEAR_PATHS=("$RAW_REL" "${PROJECT_NOTES[@]}")
-if [[ -n "$(git -C "$VAULT_REPO" ls-files -- "${CLEAR_PATHS[@]}")" ]]; then
-  git -C "$VAULT_REPO" add -A -- "${CLEAR_PATHS[@]}"
-  if ! git -C "$VAULT_REPO" diff --cached --quiet -- "${CLEAR_PATHS[@]}"; then
+CLEAR_PATHS_TO_STAGE=()
+for path in "${CLEAR_PATHS[@]}"; do
+  if [[ -e "$VAULT_REPO/$path" ]] || [[ -n "$(git -C "$VAULT_REPO" ls-files -- "$path")" ]]; then
+    CLEAR_PATHS_TO_STAGE+=("$path")
+  fi
+done
+if [[ ${#CLEAR_PATHS_TO_STAGE[@]} -gt 0 ]]; then
+  git -C "$VAULT_REPO" add -A -- "${CLEAR_PATHS_TO_STAGE[@]}"
+  if ! git -C "$VAULT_REPO" diff --cached --quiet -- "${CLEAR_PATHS_TO_STAGE[@]}"; then
     git -C "$VAULT_REPO" -c user.name="$GIT_USER_NAME" -c user.email="$GIT_USER_EMAIL" \
-      commit -m "chore: clear derived notes for rebuild" -- "${CLEAR_PATHS[@]}"
+      commit -m "chore: clear derived notes for rebuild" -- "${CLEAR_PATHS_TO_STAGE[@]}"
     git -C "$VAULT_REPO" push "$GIT_REMOTE" "$GIT_BRANCH"
   fi
 fi
