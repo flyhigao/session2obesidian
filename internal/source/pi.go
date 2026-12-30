@@ -71,6 +71,7 @@ func ParsePi(path string) (model.RawSession, error) {
 	}
 
 	var msgs []model.Message
+	seenIDs := map[string]bool{}
 	var ignoredExportIDs []string
 	for _, e := range branch {
 		r := e.m
@@ -125,7 +126,7 @@ func ParsePi(path string) (model.RawSession, error) {
 			t = created
 		}
 		msgs = append(msgs, model.Message{
-			ID:   msgID,
+			ID:   uniqueMessageID(seenIDs, msgID),
 			Role: role,
 			Text: joinBlocks(blocks),
 			Time: t,

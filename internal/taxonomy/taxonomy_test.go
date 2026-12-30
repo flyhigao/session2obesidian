@@ -136,3 +136,37 @@ func TestSyncDownloadsAndNormalizes(t *testing.T) {
 		t.Fatalf("entries/counts=%#v", res)
 	}
 }
+
+func TestParseTopicsTarballLimitsActualFileSize(t *testing.T) {
+	big := strings.Repeat("a", maxTopicFile+10)
+	topics := makeTopicsTar(t, map[string]string{
+		"explore-ref/topics/big/index.md": "no front matter\n" + big,
+	})
+	got, warnings, err := parseTopicsTarball(topics)
+	if err != nil {
+		t.Fatalf("parseTopicsTarball: %v", err)
+	}
+	if len(got) != 0 || len(warnings) == 0 {
+		t.Fatalf("expected oversized topic skipped, got=%d warnings=%v", len(got), warnings)
+	}
+}
+
+func TestNormalizeWarnsOnAliasConflict(t *testing.T) {
+	tax := []byte(`{"taxonomy_version":"v","technologies":[
+		{"canonical_id":"tech_a","name":"Alpha","aliases":["shared"]},
+		{"canonical_id":"tech_b","name":"Beta","aliases":["shared"]}
+	]}`)
+	_, _, _, warnings, err := Normalize(tax, makeTopicsTar(t, nil), "fallback", "ref")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, w := range warnings {
+		if strings.Contains(w, "alias") && strings.Contains(w, "shared") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected alias conflict warning, got %v", warnings)
+	}
+}

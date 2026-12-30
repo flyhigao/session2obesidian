@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"path"
 	"strings"
 	"time"
 	"unicode"
@@ -34,6 +35,14 @@ type RawNoteInput struct {
 	// used for internal anchor links so a later title change does not break
 	// links in an existing note whose path stays stable.
 	RawNotePath string
+}
+
+// reservedFrontmatterKeys cannot be overwritten by relation projections.
+var reservedFrontmatterKeys = map[string]bool{
+	"type": true, "agent": true, "session_id": true, "project": true,
+	"tech_stack": true, "topics": true, "date": true, "started_at": true,
+	"ended_at": true, "source_path": true, "parent_session": true,
+	"tags": true, "s2o_schema": true,
 }
 
 type frontmatter struct {
@@ -233,19 +242,72 @@ func RawNoteRelPathCandidates(ref model.SessionRef, deviceName string, loc *time
 func ProjectNoteRelPath(p config.Project) string {
 	note := strings.TrimSpace(p.ProjectNote)
 	if note != "" {
-		n := strings.TrimPrefix(note, "/")
-		if strings.HasSuffix(strings.ToLower(n), ".md") {
-			return n
+		n := strings.TrimPrefix(strings.ReplaceAll(note, "\\", "/"), "/")
+		n = path.Clean(n)
+		if n != "." && n != ".." && !strings.HasPrefix(n, "../") && !strings.Contains(n, "/../") {
+			if strings.HasSuffix(strings.ToLower(n), ".md") {
+				return n
+			}
+			return n + ".md"
 		}
-		return n + ".md"
 	}
 	return "02-Projects/" + sanitizeFilename(p.Name) + ".md"
 }
 
 func wikilink(pathWithoutExt, display string) string {
+	target := sanitizeWikilinkTarget(pathWithoutExt)
+	display = sanitizeInlineText(display)
 	display = strings.ReplaceAll(display, "|", "-")
 	display = strings.ReplaceAll(display, "]", ")")
-	return "[[" + pathWithoutExt + "|" + display + "]]"
+	return "[[" + target + "|" + display + "]]"
+}
+
+func sanitizeWikilinkTarget(target string) string {
+	base, fragment := target, ""
+	if idx := strings.LastIndex(target, "#^"); idx >= 0 {
+		base, fragment = target[:idx], target[idx:]
+	}
+	var b strings.Builder
+	for _, r := range strings.TrimSpace(base) {
+		switch r {
+		case '\n', '\r', '\t', '|':
+			b.WriteByte('-')
+		case '[', ']', '#', '^':
+			b.WriteByte('-')
+		default:
+			if r < 0x20 {
+				continue
+			}
+			b.WriteRune(r)
+		}
+	}
+	out := strings.TrimSpace(b.String())
+	if fragment != "" {
+		var fb strings.Builder
+		for _, r := range fragment[2:] {
+			if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+				fb.WriteRune(r)
+			}
+		}
+		if fb.Len() > 0 {
+			out += "#^" + fb.String()
+		}
+	}
+	if out == "" {
+		return "unknown"
+	}
+	return out
+}
+
+// sanitizeInlineText keeps generated/user text on one safe line for headings,
+// list labels and link display text. Structural marker/HTML characters are
+// neutralized so a session title cannot break the raw note structure.
+func sanitizeInlineText(s string) string {
+	s = strings.Join(strings.Fields(strings.TrimSpace(s)), " ")
+	s = EscapeManagementMarker(s)
+	s = strings.ReplaceAll(s, "<", "&lt;")
+	s = strings.ReplaceAll(s, ">", "&gt;")
+	return s
 }
 
 func trimMD(path string) string {
@@ -396,7 +458,7 @@ func RenderRawNote(in RawNoteInput) (string, error) {
 		var order []string
 		for _, rel := range in.Management.Relations {
 			projection := strings.TrimSpace(rel.Projection)
-			if projection == "" {
+			if projection == "" || reservedFrontmatterKeys[projection] {
 				continue
 			}
 			value := ""
@@ -445,8 +507,8 @@ func RenderRawNote(in RawNoteInput) (string, error) {
 	}
 
 	var b strings.Builder
-	b.WriteString(EscapeManagementMarker(head))
-	b.WriteString("\n# " + EscapeManagementMarker(title) + "\n\n")
+	b.WriteString(head)
+	b.WriteString("\n# " + sanitizeInlineText(title) + "\n\n")
 	b.WriteString(fmt.Sprintf("- 时间: %s ~ %s\n", started.In(loc).Format(time.RFC3339), ended.In(loc).Format(time.RFC3339)))
 	if in.Project.Name != "" {
 		projectNote := trimMD(ProjectNoteRelPath(in.Project))
@@ -490,9 +552,9 @@ func RenderRawNote(in RawNoteInput) (string, error) {
 			if name == "" {
 				name = rel.RelationID
 			}
-			b.WriteString(fmt.Sprintf("- %s: %s → %s", EscapeManagementMarker(name), EscapeManagementMarker(rel.SourceConcept), EscapeManagementMarker(rel.TargetConcept)))
+			b.WriteString(fmt.Sprintf("- %s: %s → %s", sanitizeInlineText(name), sanitizeInlineText(rel.SourceConcept), sanitizeInlineText(rel.TargetConcept)))
 			if rel.Target != "" {
-				b.WriteString(" ([[" + trimMD(strings.TrimSpace(rel.Target)) + "]])")
+				b.WriteString(" ([[" + sanitizeWikilinkTarget(trimMD(strings.TrimSpace(rel.Target))) + "]])")
 			}
 			var refs []string
 			for _, id := range rel.Evidence {
@@ -521,8 +583,7 @@ func RenderRawNote(in RawNoteInput) (string, error) {
 			clock = " · " + m.Time.In(loc).Format("15:04:05")
 		}
 		b.WriteString(fmt.Sprintf("### 消息 %d · %s%s\n\n", i+1, m.Role, clock))
-		text := strings.TrimRight(m.Text, "\n")
-		b.WriteString(EscapeManagementMarker(text))
+		b.WriteString(RenderedText(m.Text))
 		b.WriteString("\n^" + anchorForMessage(m) + "\n\n")
 	}
 	body := strings.TrimRight(b.String(), "\n") + "\n"
@@ -600,23 +661,23 @@ func RenderProjectNote(in ProjectNoteInput) (string, error) {
 	}
 	var b strings.Builder
 	b.WriteString(head)
-	b.WriteString("\n# " + in.Project.Name + "\n\n")
+	b.WriteString("\n# " + sanitizeInlineText(in.Project.Name) + "\n\n")
 	if in.Project.Path != "" {
-		b.WriteString("- 路径: `" + in.Project.Path + "`\n")
+		b.WriteString("- 路径: `" + sanitizeInlineText(in.Project.Path) + "`\n")
 	}
 	if in.Project.ProjectNote != "" {
-		b.WriteString("- 说明页: `" + in.Project.ProjectNote + "`\n")
+		b.WriteString("- 说明页: `" + sanitizeInlineText(in.Project.ProjectNote) + "`\n")
 	}
 	b.WriteString("\n## 会话索引\n\n")
 	if len(in.Sessions) == 0 {
 		b.WriteString("（暂无会话）\n")
 	} else {
 		for _, s := range in.Sessions {
-			title := s.Title
+			title := sanitizeInlineText(s.Title)
 			if title == "" {
 				title = s.RelPath
 			}
-			b.WriteString(fmt.Sprintf("- %s %s (%s) — %s\n", s.Date, wikilink(trimMD(s.RelPath), title), s.Agent, "`"+s.RelPath+"`"))
+			b.WriteString(fmt.Sprintf("- %s %s (%s) — %s\n", sanitizeInlineText(s.Date), wikilink(trimMD(s.RelPath), title), sanitizeInlineText(s.Agent), "`"+sanitizeInlineText(s.RelPath)+"`"))
 		}
 	}
 	b.WriteString("\n## 知识主题\n\n")
@@ -624,7 +685,7 @@ func RenderProjectNote(in ProjectNoteInput) (string, error) {
 		b.WriteString("（暂无知识主题）\n")
 	} else {
 		for _, c := range in.Concepts {
-			b.WriteString(fmt.Sprintf("- %s（%s）\n", wikilink(trimMD(c.Target), c.Name), c.Tag))
+			b.WriteString(fmt.Sprintf("- %s（%s）\n", wikilink(trimMD(c.Target), c.Name), sanitizeInlineText(c.Tag)))
 		}
 	}
 	return strings.TrimRight(b.String(), "\n") + "\n", nil

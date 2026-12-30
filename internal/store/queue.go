@@ -138,8 +138,9 @@ func (s *Store) RecoverStaleProcessJobs(cutoff, now time.Time) (int64, error) {
 func truncateErr(msg string) string {
 	msg = strings.TrimSpace(msg)
 	const max = 4000
-	if len(msg) > max {
-		return msg[:max] + "…"
+	r := []rune(msg)
+	if len(r) > max {
+		return string(r[:max]) + "…"
 	}
 	return msg
 }

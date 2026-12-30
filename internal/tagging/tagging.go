@@ -8,10 +8,12 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/flyhigao/session2obesidian/internal/config"
@@ -105,7 +107,12 @@ func (t *Tagger) promptVersion() string {
 }
 
 func (t *Tagger) modelLabel() string {
-	return strings.TrimSpace(t.model.BaseURL) + "|" + strings.TrimSpace(t.model.Model)
+	parts := make([]string, 0, 1+len(t.model.FallbackBaseURLs))
+	parts = append(parts, strings.TrimSpace(t.model.BaseURL))
+	for _, fb := range t.model.FallbackBaseURLs {
+		parts = append(parts, strings.TrimSpace(fb))
+	}
+	return strings.Join(parts, ",") + "|" + strings.TrimSpace(t.model.Model)
 }
 
 func (t *Tagger) completer() (Completer, error) {
@@ -116,7 +123,7 @@ func (t *Tagger) completer() (Completer, error) {
 	if err != nil {
 		return nil, fmt.Errorf("taxonomy model: %w", err)
 	}
-	client := llm.NewClient(t.model.BaseURL, t.model.Model, key, time.Duration(t.model.TimeoutSeconds)*time.Second, t.model.InsecureSkipVerify)
+	client := llm.NewClientWithFallbacks(t.model.BaseURL, t.model.FallbackBaseURLs, t.model.Model, key, time.Duration(t.model.TimeoutSeconds)*time.Second, t.model.InsecureSkipVerify)
 	client.ChatTemplateKwargs = t.model.ChatTemplateKwargs
 	t.client = client
 	return t.client, nil
@@ -180,6 +187,7 @@ func (t *Tagger) Generate(ctx context.Context, sessionID int64, sourceHash strin
 		return res, nil
 	}
 	fail := func(err error) (*GenerateResult, error) {
+		log.Printf("s2o: tag generation failed session=%d: %v", sessionID, err)
 		st := store.SessionTagState{
 			SessionID: sessionID, SourceHash: sourceHash, TaxonomyVersion: taxVersion,
 			PromptVersion: promptVersion, Model: modelLabel, Status: "error", Error: err.Error(),
@@ -231,7 +239,7 @@ func (t *Tagger) Generate(ctx context.Context, sessionID int64, sourceHash strin
 	merged := map[string]*store.SessionTechTag{}
 	for _, chunk := range chunks {
 		system, user := buildChunkPrompt(chunk)
-		cacheKey := t.chunkCacheKey(chunk.text, taxVersion, promptVersion, modelLabel)
+		cacheKey := t.chunkCacheKey(chunk, taxVersion, promptVersion, modelLabel)
 		raw, hit, err := t.store.GetTagGenerationCache(cacheKey)
 		if err != nil {
 			return fail(err)
@@ -258,9 +266,6 @@ func (t *Tagger) Generate(ctx context.Context, sessionID int64, sourceHash strin
 		}
 		for _, tag := range parsed {
 			mergeTag(merged, tag)
-		}
-		if err := t.persistResolverExtensions(resolver); err != nil {
-			return fail(err)
 		}
 	}
 	candidates := sortedCandidates(merged)
@@ -309,6 +314,9 @@ func (t *Tagger) Generate(ctx context.Context, sessionID int64, sourceHash strin
 			maxSupporting = 3
 		}
 		finalTags = limitTags(finalTags, maxPrimary, maxSupporting)
+		if err := t.persistResolverExtensions(resolver, finalTags); err != nil {
+			return fail(err)
+		}
 		if err := t.store.ReplaceSessionTechTags(sessionID, finalTags); err != nil {
 			return fail(err)
 		}
@@ -332,6 +340,9 @@ func (t *Tagger) completeAndParse(ctx context.Context, client Completer, system,
 	var lastErr error
 	var lastRaw string
 	for attempt := 0; attempt < 3; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		reqUser := user
 		if attempt > 0 {
 			reqUser += "\n\n注意：上一次输出格式不正确（" + lastErr.Error() + "）。请重新只输出简单文本行，不要 JSON、Markdown 或解释；chunk 每行格式为 TAG|name|kind|role|action|confidence|message_id|quote，final 每行格式为 FINAL|canonical_id|role|action|confidence|message_id|quote。"
@@ -340,8 +351,11 @@ func (t *Tagger) completeAndParse(ctx context.Context, client Completer, system,
 		*calls++
 		lastRaw = raw
 		if err != nil {
-			lastErr = err
-			continue
+			// Transport/configuration failures have already been retried across
+			// every configured endpoint by the LLM client. Do not multiply the
+			// outage with format retries; stop and let the caller log the error.
+			*rawOut = lastRaw
+			return err
 		}
 		if err := parse(raw); err == nil {
 			*rawOut = raw
@@ -354,11 +368,22 @@ func (t *Tagger) completeAndParse(ctx context.Context, client Completer, system,
 	return lastErr
 }
 
-func (t *Tagger) persistResolverExtensions(r *taxonomyResolver) error {
+// persistResolverExtensions writes model-invented taxonomy entries only after
+// the whole generation succeeded and only for extensions that survived final
+// screening. This keeps a failed or prompt-injected chunk from polluting the
+// shared taxonomy library.
+func (t *Tagger) persistResolverExtensions(r *taxonomyResolver, finalTags []store.SessionTechTag) error {
 	if len(r.extensions) == 0 {
 		return nil
 	}
+	wanted := make(map[string]bool, len(finalTags))
+	for _, tag := range finalTags {
+		wanted[tag.CanonicalID] = true
+	}
 	for _, e := range r.extensions {
+		if !wanted[e.CanonicalID] {
+			continue
+		}
 		if err := t.store.UpsertTechTaxonomyEntry(e); err != nil {
 			return err
 		}
@@ -367,9 +392,19 @@ func (t *Tagger) persistResolverExtensions(r *taxonomyResolver) error {
 	return nil
 }
 
-func (t *Tagger) chunkCacheKey(chunkText, taxVersion, promptVersion, modelLabel string) string {
+func promptFingerprint() string {
+	sum := sha256.Sum256([]byte(chunkSystemPrompt + "\x00" + finalSystemPrompt))
+	return hex.EncodeToString(sum[:])
+}
+
+func (t *Tagger) chunkCacheKey(chunk promptChunk, taxVersion, promptVersion, modelLabel string) string {
 	h := sha256.New()
-	for _, part := range []string{"tag-cache-v4", promptVersion, taxVersion, modelLabel, chunkText} {
+	ids := make([]string, 0, len(chunk.messageIDs))
+	for id := range chunk.messageIDs {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, part := range []string{"tag-cache-v4", promptVersion, promptFingerprint(), taxVersion, modelLabel, strings.Join(ids, "\x00"), chunk.text} {
 		fmt.Fprintf(h, "%d:%s\x00", len(part), part)
 	}
 	return hex.EncodeToString(h.Sum(nil))
@@ -377,7 +412,7 @@ func (t *Tagger) chunkCacheKey(chunkText, taxVersion, promptVersion, modelLabel 
 
 func (t *Tagger) finalCacheKey(title, userGoals string, candidates []store.SessionTechTag, taxVersion, promptVersion, modelLabel string) string {
 	h := sha256.New()
-	for _, part := range []string{"tag-cache-final-v4", promptVersion, taxVersion, modelLabel, title, userGoals} {
+	for _, part := range []string{"tag-cache-final-v4", promptVersion, promptFingerprint(), taxVersion, modelLabel, title, userGoals} {
 		fmt.Fprintf(h, "%d:%s\x00", len(part), part)
 	}
 	for _, c := range candidates {
@@ -511,10 +546,11 @@ FINAL|tech_go|primary|develop|0.9|m1|使用 Go`)
 }
 
 type taxonomyResolver struct {
-	entries    map[string]store.TechTaxonomyEntry
-	byKey      map[string]string
-	byTag      map[string]string
-	extensions []store.TechTaxonomyEntry
+	entries       map[string]store.TechTaxonomyEntry
+	byKey         map[string]string
+	byTag         map[string]string
+	extensions    []store.TechTaxonomyEntry
+	maxExtensions int
 }
 
 func sourceRank(source string) int {
@@ -532,9 +568,10 @@ func sourceRank(source string) int {
 
 func newResolver(entries []store.TechTaxonomyEntry) *taxonomyResolver {
 	r := &taxonomyResolver{
-		entries: make(map[string]store.TechTaxonomyEntry, len(entries)),
-		byKey:   make(map[string]string, len(entries)*4),
-		byTag:   make(map[string]string, len(entries)),
+		entries:       make(map[string]store.TechTaxonomyEntry, len(entries)),
+		byKey:         make(map[string]string, len(entries)*4),
+		byTag:         make(map[string]string, len(entries)),
+		maxExtensions: 8,
 	}
 	for _, e := range entries {
 		r.entries[e.CanonicalID] = e
@@ -552,7 +589,8 @@ func (r *taxonomyResolver) addKeys(e store.TechTaxonomyEntry) {
 			return
 		}
 		if cur, ok := m[key]; ok {
-			if sourceRank(r.entries[cur].Source) <= rank {
+			curRank := sourceRank(r.entries[cur].Source)
+			if curRank < rank || (curRank == rank && cur <= id) {
 				return
 			}
 		}
@@ -594,6 +632,9 @@ func (r *taxonomyResolver) resolve(name, kind string) (store.TechTaxonomyEntry, 
 	if kind != "topic" && kind != "technology" {
 		kind = "technology"
 	}
+	if !validExtensionName(name) || len(r.extensions) >= r.maxExtensions {
+		return store.TechTaxonomyEntry{}, false
+	}
 	ext := taxonomy.ExtensionEntry(name, kind)
 	if id, ok := r.byTag[strings.ToLower(ext.Tag)]; ok {
 		return r.entries[id], true
@@ -605,6 +646,24 @@ func (r *taxonomyResolver) resolve(name, kind string) (store.TechTaxonomyEntry, 
 	r.extensions = append(r.extensions, ext)
 	r.addKeys(ext)
 	return ext, false
+}
+
+func validExtensionName(name string) bool {
+	name = strings.TrimSpace(name)
+	if name == "" || utf8.RuneCountInString(name) > 64 {
+		return false
+	}
+	for _, r := range name {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			continue
+		}
+		switch r {
+		case ' ', '.', '_', '+', '-', '#', '/', '&', '(', ')', '\'':
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 func normalizeTagLine(line string) string {
@@ -642,6 +701,8 @@ func cleanTagField(s string) string {
 	return strings.TrimSpace(v)
 }
 
+const minEvidenceQuoteRunes = 6
+
 func validateLineEvidence(messageID, quote string, validMessageIDs map[string]bool, fullTexts map[string]string) (store.TagEvidence, bool) {
 	id := cleanTagField(messageID)
 	quote = strings.TrimSpace(quote)
@@ -658,7 +719,7 @@ func validateLineEvidence(messageID, quote string, validMessageIDs map[string]bo
 	}
 	for _, candidate := range candidates {
 		nq := normalizeEvidenceText(candidate)
-		if utf8.RuneCountInString(nq) < 2 || !strings.Contains(text, nq) {
+		if utf8.RuneCountInString(nq) < minEvidenceQuoteRunes || !strings.Contains(text, nq) {
 			continue
 		}
 		return store.TagEvidence{MessageID: id, Quote: candidate}, true
@@ -701,6 +762,9 @@ func parseChunkResponse(raw string, validMessageIDs map[string]bool, fullTexts m
 			continue
 		}
 		entry, _ := resolver.resolve(name, kind)
+		if strings.TrimSpace(entry.CanonicalID) == "" {
+			continue
+		}
 		tag := store.SessionTechTag{
 			CanonicalID:  entry.CanonicalID,
 			Name:         entry.Name,
@@ -723,6 +787,9 @@ func parseChunkResponse(raw string, validMessageIDs map[string]bool, fullTexts m
 	if matched == 0 {
 		return nil, errors.New("response contains no TAG| lines")
 	}
+	if len(order) == 0 {
+		return nil, errors.New("response contained TAG| lines but no valid tags")
+	}
 	out := make([]store.SessionTechTag, 0, len(order))
 	for _, id := range order {
 		out = append(out, byID[id])
@@ -737,10 +804,18 @@ func parseFinalResponse(raw string, candidates []store.SessionTechTag, fullTexts
 	for id := range fullTexts {
 		validIDs[id] = true
 	}
+	candidateEvidenceIDs := make(map[string]map[string]bool, len(candidates))
 	for _, c := range candidates {
 		byID[strings.ToLower(c.CanonicalID)] = c
 		byName[taxonomy.NormalizeKey(c.Name)] = c
 		byName[taxonomy.NormalizeKey(c.Tag)] = c
+		ids := map[string]bool{}
+		for _, ev := range c.EvidenceRefs {
+			if ev.MessageID != "" {
+				ids[ev.MessageID] = true
+			}
+		}
+		candidateEvidenceIDs[strings.ToLower(c.CanonicalID)] = ids
 	}
 	byResult := map[string]store.SessionTechTag{}
 	var order []string
@@ -780,6 +855,9 @@ func parseFinalResponse(raw string, candidates []store.SessionTechTag, fullTexts
 		if !ok {
 			continue
 		}
+		if ids := candidateEvidenceIDs[strings.ToLower(cand.CanonicalID)]; !ids[ref.MessageID] {
+			continue
+		}
 		tag := store.SessionTechTag{
 			CanonicalID: cand.CanonicalID, Name: cand.Name, Tag: cand.Tag,
 			Source: cand.Source, Category: cand.Category, Role: normalizeRole(cleanTagField(fields[1])), Action: action,
@@ -794,6 +872,9 @@ func parseFinalResponse(raw string, candidates []store.SessionTechTag, fullTexts
 	}
 	if matched == 0 {
 		return nil, errors.New("response contains no FINAL| lines")
+	}
+	if len(order) == 0 {
+		return nil, errors.New("response contained FINAL| lines but no valid tags")
 	}
 	out := make([]store.SessionTechTag, 0, len(order))
 	for _, id := range order {

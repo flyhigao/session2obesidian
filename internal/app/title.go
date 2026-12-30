@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 
@@ -99,10 +100,11 @@ func (a *App) generateSessionTitle(conversation []llm.ConversationMessage) (stri
 	if timeout <= 0 {
 		timeout = llm.DefaultTimeout
 	}
-	client := llm.NewClient(a.Cfg.TitleModel.BaseURL, a.Cfg.TitleModel.Model, key, timeout, a.Cfg.TitleModel.InsecureSkipVerify)
+	client := llm.NewClientWithFallbacks(a.Cfg.TitleModel.BaseURL, a.Cfg.TitleModel.FallbackBaseURLs, a.Cfg.TitleModel.Model, key, timeout, a.Cfg.TitleModel.InsecureSkipVerify)
 	client.ChatTemplateKwargs = a.Cfg.TitleModel.ChatTemplateKwargs
 	title, err := client.SummarizeConversationTitle(context.Background(), conversation)
 	if err != nil {
+		log.Printf("s2o: title model failed: %v", err)
 		return "", fmt.Errorf("title model: %w", err)
 	}
 	return title, nil

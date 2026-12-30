@@ -208,8 +208,8 @@ func readBodySnippet(r io.ReadCloser) string {
 	s := strings.TrimSpace(string(data))
 	s = strings.ReplaceAll(s, "\r", " ")
 	s = strings.ReplaceAll(s, "\n", " ")
-	if len(s) > 512 {
-		s = s[:512]
+	if r := []rune(s); len(r) > 512 {
+		s = string(r[:512])
 	}
 	return s
 }

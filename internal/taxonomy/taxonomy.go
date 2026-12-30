@@ -26,9 +26,12 @@ import (
 )
 
 const (
-	maxTaxonomyBytes = 32 << 20
-	maxTopicsTarball = 128 << 20
-	maxTopicFile     = 1 << 20
+	maxTaxonomyBytes          = 32 << 20
+	maxTopicsTarball          = 128 << 20
+	maxTopicDecompressed      = 128 << 20
+	maxTopicFile              = 1 << 20
+	maxTopicFiles             = 5000
+	maxTopicTotalDecompressed = 64 << 20
 )
 
 // Options controls one taxonomy synchronization.
@@ -195,6 +198,14 @@ func Normalize(taxBytes, topicsBytes []byte, fallbackRelease, fallbackRef string
 	byCanonical := map[string]int{}
 	aliasOwner := map[string]int{}
 	var warnings []string
+	warnedAlias := map[string]bool{}
+	warnAliasConflict := func(key, owner, incoming string) {
+		if key == "" || owner == incoming || warnedAlias[key] {
+			return
+		}
+		warnedAlias[key] = true
+		warnings = append(warnings, fmt.Sprintf("alias %q already belongs to %s; ignoring duplicate from %s", key, owner, incoming))
+	}
 
 	addTaxonomy := func(e store.TechTaxonomyEntry) {
 		e.Source = "technology-taxonomy"
@@ -219,8 +230,10 @@ func Normalize(taxBytes, topicsBytes []byte, fallbackRelease, fallbackRef string
 		byCanonical[e.CanonicalID] = idx
 		for _, alias := range e.Aliases {
 			if key := normalizeKey(alias); key != "" {
-				if _, ok := aliasOwner[key]; !ok {
+				if owner, ok := aliasOwner[key]; !ok {
 					aliasOwner[key] = idx
+				} else {
+					warnAliasConflict(key, entries[owner].CanonicalID, e.CanonicalID)
 				}
 			}
 		}
@@ -303,8 +316,10 @@ func Normalize(taxBytes, topicsBytes []byte, fallbackRelease, fallbackRef string
 		byCanonical[e.CanonicalID] = idx
 		for _, alias := range aliases {
 			if key := normalizeKey(alias); key != "" {
-				if _, ok := aliasOwner[key]; !ok {
+				if owner, ok := aliasOwner[key]; !ok {
 					aliasOwner[key] = idx
+				} else {
+					warnAliasConflict(key, entries[owner].CanonicalID, e.CanonicalID)
 				}
 			}
 		}
@@ -344,9 +359,11 @@ func parseTopicsTarball(data []byte) ([]parsedTopic, []string, error) {
 		return nil, nil, fmt.Errorf("open GitHub topics tarball: %w", err)
 	}
 	defer gz.Close()
-	tr := tar.NewReader(gz)
+	gzLimited := &io.LimitedReader{R: gz, N: maxTopicDecompressed + 1}
+	tr := tar.NewReader(gzLimited)
 	var topics []parsedTopic
 	var warnings []string
+	var totalBytes int64
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
@@ -354,6 +371,10 @@ func parseTopicsTarball(data []byte) ([]parsedTopic, []string, error) {
 		}
 		if err != nil {
 			return nil, nil, fmt.Errorf("read GitHub topics tarball: %w", err)
+		}
+		if len(topics) >= maxTopicFiles {
+			warnings = append(warnings, "topic tarball entry limit reached; remaining topics skipped")
+			break
 		}
 		if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA {
 			continue
@@ -369,12 +390,24 @@ func parseTopicsTarball(data []byte) ([]parsedTopic, []string, error) {
 				break
 			}
 		}
-		if !found || topic == "" || hdr.Size > maxTopicFile {
+		if !found || topic == "" {
+			continue
+		}
+		if hdr.Size > maxTopicFile {
+			warnings = append(warnings, fmt.Sprintf("skip topic %s: header size %d exceeds %d bytes", topic, hdr.Size, maxTopicFile))
 			continue
 		}
 		data, err := io.ReadAll(io.LimitReader(tr, maxTopicFile+1))
 		if err != nil {
 			return nil, nil, fmt.Errorf("read topic %s: %w", topic, err)
+		}
+		if len(data) > maxTopicFile {
+			warnings = append(warnings, fmt.Sprintf("skip topic %s: file exceeds %d bytes", topic, maxTopicFile))
+			continue
+		}
+		totalBytes += int64(len(data))
+		if totalBytes > maxTopicTotalDecompressed {
+			return nil, nil, fmt.Errorf("topic tarball decompressed data exceeds %d bytes", maxTopicTotalDecompressed)
 		}
 		front, body, err := splitTopicFile(data)
 		if err != nil {
@@ -402,6 +435,9 @@ func parseTopicsTarball(data []byte) ([]parsedTopic, []string, error) {
 			aliases:     []string(meta.Aliases),
 		})
 	}
+	if gzLimited.N <= 0 {
+		return nil, nil, fmt.Errorf("topic tarball decompressed stream exceeds %d bytes", maxTopicDecompressed)
+	}
 	sort.Slice(topics, func(i, j int) bool { return topics[i].topic < topics[j].topic })
 	return topics, warnings, nil
 }
@@ -425,8 +461,8 @@ func firstBodyLine(body string) string {
 	for _, line := range strings.Split(body, "\n") {
 		line = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(line), "#"))
 		if line != "" {
-			if len(line) > 300 {
-				line = line[:300]
+			if r := []rune(line); len(r) > 300 {
+				line = string(r[:300])
 			}
 			return line
 		}

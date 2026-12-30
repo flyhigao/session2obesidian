@@ -168,3 +168,53 @@ func TestChatTemplateKwargsForwarded(t *testing.T) {
 		t.Fatalf("chat_template_kwargs=%+v", got.ChatTemplateKwargs)
 	}
 }
+
+func TestCompleteFallsBackToSecondEndpoint(t *testing.T) {
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = io.WriteString(w, `{"error":{"message":"down"}}`)
+	}))
+	defer primary.Close()
+	var calls int
+	fallback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		body, _ := io.ReadAll(r.Body)
+		var req chatRequest
+		_ = json.Unmarshal(body, &req)
+		if req.ChatTemplateKwargs == nil || req.ChatTemplateKwargs["enable_thinking"] != false {
+			t.Errorf("chat_template_kwargs not forwarded: %+v", req.ChatTemplateKwargs)
+		}
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"TAG|x|technology|primary|use|0.9|m1|quote"}}]}`)
+	}))
+	defer fallback.Close()
+
+	c := NewClientWithFallbacks(primary.URL, []string{fallback.URL}, "zxai", "key", 5*time.Second, false)
+	c.ChatTemplateKwargs = map[string]any{"enable_thinking": false}
+	out, err := c.Complete(context.Background(), "sys", "user", 64)
+	if err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	if out != "TAG|x|technology|primary|use|0.9|m1|quote" || calls != 1 {
+		t.Fatalf("out=%q calls=%d", out, calls)
+	}
+}
+
+func TestCompleteFailsWhenAllEndpointsFail(t *testing.T) {
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer primary.Close()
+	fallback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"error":{"message":"bad"}}`)
+	}))
+	defer fallback.Close()
+	c := NewClientWithFallbacks(primary.URL, []string{fallback.URL}, "zxai", "key", 5*time.Second, false)
+	_, err := c.Complete(context.Background(), "sys", "user", 64)
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if !strings.Contains(err.Error(), "all configured endpoints failed") || !strings.Contains(err.Error(), "HTTP 503") || !strings.Contains(err.Error(), "HTTP 400") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}

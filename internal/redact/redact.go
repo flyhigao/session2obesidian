@@ -53,8 +53,12 @@ func defaultRulesFile() RulesFile {
 			{ID: "API_KEY", Pattern: `\bsk-[A-Za-z0-9_-]{16,}\b`, Replacement: "[REDACTED:API_KEY]"},
 			{ID: "AWS_ACCESS_KEY", Pattern: `\bAKIA[0-9A-Z]{16}\b`, Replacement: "[REDACTED:AWS_ACCESS_KEY]"},
 			{ID: "SLACK_TOKEN", Pattern: `\bxox[baprs]-[A-Za-z0-9-]{10,}\b`, Replacement: "[REDACTED:SLACK_TOKEN]"},
-			{ID: "BEARER_TOKEN", Pattern: `(?i)\bAuthorization\s*:\s*Bearer\s+[A-Za-z0-9._~+/=-]{10,}`, Replacement: "Authorization: Bearer [REDACTED:TOKEN]"},
-			{ID: "CONFIDENTIAL_VALUE", Pattern: `(?i)\b(api[_-]?key|secret|token|password|passwd|pwd)\b\s*[:=]\s*["']?([A-Za-z0-9._~+/-]{12,})["']?`, Replacement: "$1=[REDACTED:CONFIDENTIAL]"},
+			{ID: "URL_CREDENTIAL", Pattern: `(?i)\b([a-z][a-z0-9+.-]*://)([^/\s:@]+):([^/\s@]+)@`, Replacement: `$1$2:[REDACTED:URL_CREDENTIAL]@`},
+			{ID: "BEARER_TOKEN_JSON", Pattern: `(?i)["']Authorization["']\s*:\s*["']Bearer\s+[^"'\s]{10,}["']`, Replacement: `"Authorization": "Bearer [REDACTED:TOKEN]"`},
+			{ID: "BEARER_TOKEN", Pattern: `(?i)\b['"]?Authorization['"]?\s*[:=]\s*['"]?Bearer\s+[A-Za-z0-9._~+/=-]{10,}`, Replacement: "Authorization: Bearer [REDACTED:TOKEN]"},
+			{ID: "CONFIDENTIAL_JSON_DQ", Pattern: `(?i)["'](api[_-]?key|secret|token|password|passwd|pwd)["']\s*[:=]\s*"(?:[^"\\]|\\.)*"`, Replacement: `"$1": "[REDACTED:CONFIDENTIAL]"`},
+			{ID: "CONFIDENTIAL_JSON_SQ", Pattern: `(?i)["'](api[_-]?key|secret|token|password|passwd|pwd)["']\s*[:=]\s*'(?:[^'\\]|\\.)*'`, Replacement: `"$1": "[REDACTED:CONFIDENTIAL]"`},
+			{ID: "CONFIDENTIAL_VALUE", Pattern: `(?i)\b(api[_-]?key|secret|token|password|passwd|pwd)\b\s*[:=]\s*["']?([A-Za-z0-9._~+/-]{6,})["']?`, Replacement: "$1=[REDACTED:CONFIDENTIAL]"},
 		},
 	}
 }
@@ -209,13 +213,15 @@ func (e *Engine) Text(s string) Result {
 	counts := map[string]int{}
 	out := s
 	for _, r := range e.rules {
-		out = r.re.ReplaceAllStringFunc(out, func(match string) string {
-			counts[r.id]++
-			if strings.Contains(r.repl, "$") {
-				return r.re.ReplaceAllString(match, r.repl)
-			}
-			return r.repl
-		})
+		matches := r.re.FindAllStringIndex(out, -1)
+		if len(matches) == 0 {
+			continue
+		}
+		counts[r.id] += len(matches)
+		// Use regexp's native replacement expansion so capture references in
+		// configured replacements ($1, ${name}) work correctly; literal dollars
+		// are written as $$ by rule authors.
+		out = r.re.ReplaceAllString(out, r.repl)
 	}
 	return Result{Text: out, Counts: counts}
 }

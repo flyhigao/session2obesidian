@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/flyhigao/session2obesidian/internal/config"
 	"github.com/flyhigao/session2obesidian/internal/model"
 )
 
@@ -82,5 +83,17 @@ func TestShortIDCandidatesAvoidSharedPrefix(t *testing.T) {
 	}
 	if !strings.HasSuffix(paths[0], "-202601-pi-01a11a20.md") || !strings.HasSuffix(paths[1], "-202601-pi-01a11a20-c46.md") {
 		t.Fatalf("unexpected candidate paths: %v", paths[:2])
+	}
+}
+
+func TestProjectNoteRelPathRejectsTraversal(t *testing.T) {
+	if got := ProjectNoteRelPath(config.Project{Name: "Demo", ProjectNote: "../outside.md"}); got != "02-Projects/Demo.md" {
+		t.Fatalf("got %q", got)
+	}
+	if got := ProjectNoteRelPath(config.Project{Name: "Demo", ProjectNote: "/notes/demo.md"}); got != "notes/demo.md" {
+		t.Fatalf("got %q", got)
+	}
+	if got := ProjectNoteRelPath(config.Project{Name: "Demo", ProjectNote: "a/../b"}); got != "b.md" {
+		t.Fatalf("got %q", got)
 	}
 }

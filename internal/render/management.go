@@ -188,14 +188,23 @@ func validateManagementBlock(b *ManagementBlock, checkDigest bool) error {
 // ParseManagementBlock extracts and verifies the unique trailing management
 // block. It returns the parsed block and the body prefix before the block.
 func ParseManagementBlock(markdown string) (*ManagementBlock, string, error) {
-	if strings.Count(markdown, "<!-- s2o:") == 0 {
+	// Frontmatter is YAML data, not note body; a literal marker there must not
+	// make the rendered note unparsable or look like a duplicate block.
+	bodyStart := 0
+	if strings.HasPrefix(markdown, "---\n") {
+		if end := strings.Index(markdown[len("---\n"):], "\n---\n"); end >= 0 {
+			bodyStart = len("---\n") + end + len("\n---\n")
+		}
+	}
+	bodyPart := markdown[bodyStart:]
+	if strings.Count(bodyPart, "<!-- s2o:") == 0 {
 		return nil, "", ErrManagementMissing
 	}
-	if strings.Count(markdown, "<!-- s2o:") != 1 {
+	if strings.Count(bodyPart, "<!-- s2o:") != 1 {
 		return nil, "", ErrManagementDuplicate
 	}
-	idx := strings.Index(markdown, managementMarker)
-	if idx < 0 {
+	idx := strings.LastIndex(markdown, managementMarker)
+	if idx < bodyStart {
 		return nil, "", ErrManagementMalformed
 	}
 	// The marker may be preceded by a newline and must be the final line.
@@ -370,9 +379,17 @@ func EscapeManagementMarker(s string) string {
 
 // RenderedText returns the exact message text representation written to a raw
 // note. Digests in the management block must bind this representation so a
-// forged marker that is escaped during rendering remains reconcilable.
+// forged marker or block-anchor line that is escaped during rendering remains
+// reconcilable.
 func RenderedText(s string) string {
-	return EscapeManagementMarker(strings.TrimRight(s, "\n"))
+	s = EscapeManagementMarker(strings.TrimRight(s, "\n"))
+	lines := strings.Split(s, "\n")
+	for i, line := range lines {
+		if noteAnchorRE.MatchString(line) {
+			lines[i] = "\\" + line
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 // RenderedTextDigest returns the SHA-256 hex digest of RenderedText.

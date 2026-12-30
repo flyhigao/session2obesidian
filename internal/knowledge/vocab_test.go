@@ -100,3 +100,28 @@ func TestNegationScopedToClause(t *testing.T) {
 		t.Fatal("both clauses negate Go")
 	}
 }
+
+func TestValidateRejectsUnsafeConceptFields(t *testing.T) {
+	base := func() *Vocab {
+		return &Vocab{Version: 1, Concepts: []Concept{{ID: "x", Name: "X", Category: "technology", Target: "04-Technologies/X.md", Tag: "技术/X"}}}
+	}
+	cases := []struct {
+		name string
+		mut  func(*Vocab)
+	}{
+		{"name newline", func(v *Vocab) { v.Concepts[0].Name = "X\n## forged" }},
+		{"target traversal", func(v *Vocab) { v.Concepts[0].Target = "../outside.md" }},
+		{"target wikilink", func(v *Vocab) { v.Concepts[0].Target = "a|b.md" }},
+		{"tag pipe", func(v *Vocab) { v.Concepts[0].Tag = "技术/X|Y" }},
+		{"alias newline", func(v *Vocab) { v.Concepts[0].Aliases = []string{"x\ny"} }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			v := base()
+			tc.mut(v)
+			if err := v.Validate(); err == nil {
+				t.Fatal("expected validation error")
+			}
+		})
+	}
+}

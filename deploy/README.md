@@ -391,6 +391,11 @@ s2o-server status --config /etc/s2o-server/config.yaml --json
 2. `systemctl restart s2o-server.service`（或等下一次任务）；确认 `config-check` 与服务日志无鉴权错误。
 3. 旧 key 在服务端撤销；不要把 key 放入 Git、备份到公共位置或粘贴到聊天/工单。备份中的 `config.yaml` 也是敏感文件，按同样规则保护。
 
+**标题/标签模型回退**
+
+- `title_model.fallback_base_urls` 可配置多个 OpenAI 兼容端点；服务按 `base_url` → 各 fallback 顺序尝试，全部失败时停止本次模型任务并记录错误，不做本地内容回退。
+- 本机当前主端点 `https://zxai.codet.net/v1-openai`，备用 `http://172.20.16.90:8080/v1-openai`，模型 `zxai`，`chat_template_kwargs.enable_thinking: false`。`taxonomy` 未单独配置 `base_url` 时继承 `title_model` 的端点链。
+
 **Git SSH Deploy Key**
 
 1. 生成独立 ed25519 deploy key（不设置/安全保管口令；仅授权目标仓库写权限）：

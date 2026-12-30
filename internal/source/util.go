@@ -17,7 +17,10 @@ import (
 	"github.com/klauspost/compress/zstd"
 )
 
-const maxLineBytes = 64 * 1024 * 1024
+const (
+	maxLineBytes = 64 * 1024 * 1024
+	maxLogBytes  = 256 * 1024 * 1024
+)
 
 var dshGenerationRe = regexp.MustCompile(`^session(?:\.v(\d+))?\.jsonl(\.zstd)?$`)
 
@@ -248,7 +251,8 @@ func readJSONL(path string, compressed bool) ([]map[string]any, error) {
 		return nil, err
 	}
 	defer r.Close()
-	sc := bufio.NewScanner(r)
+	limited := &io.LimitedReader{R: r, N: maxLogBytes + 1}
+	sc := bufio.NewScanner(limited)
 	sc.Buffer(make([]byte, 64*1024), maxLineBytes)
 	var out []map[string]any
 	line := 0
@@ -268,6 +272,9 @@ func readJSONL(path string, compressed bool) ([]map[string]any, error) {
 	}
 	if err := sc.Err(); err != nil {
 		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	if limited.N <= 0 {
+		return nil, fmt.Errorf("read %s: log exceeds %d bytes", path, maxLogBytes)
 	}
 	return out, nil
 }

@@ -63,6 +63,7 @@ type Project struct {
 // model calls and keeps the deterministic local fallback.
 type TitleModelConfig struct {
 	BaseURL            string         `yaml:"base_url,omitempty" json:"base_url,omitempty"`
+	FallbackBaseURLs   []string       `yaml:"fallback_base_urls,omitempty" json:"fallback_base_urls,omitempty"`
 	Model              string         `yaml:"model,omitempty" json:"model,omitempty"`
 	APIKey             string         `yaml:"api_key,omitempty" json:"-"`
 	APIKeyEnv          string         `yaml:"api_key_env,omitempty" json:"api_key_env,omitempty"`
@@ -73,7 +74,7 @@ type TitleModelConfig struct {
 
 // Enabled reports whether any title model setting is present.
 func (t *TitleModelConfig) Enabled() bool {
-	return strings.TrimSpace(t.BaseURL) != "" || strings.TrimSpace(t.Model) != "" ||
+	return strings.TrimSpace(t.BaseURL) != "" || len(t.FallbackBaseURLs) > 0 || strings.TrimSpace(t.Model) != "" ||
 		strings.TrimSpace(t.APIKey) != "" || strings.TrimSpace(t.APIKeyEnv) != ""
 }
 
@@ -105,10 +106,27 @@ func (t *TitleModelConfig) Validate() error {
 	if t.BaseURL == "" {
 		return errors.New("config: title_model.base_url is required when title_model is configured")
 	}
-	u, err := url.Parse(t.BaseURL)
-	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
-		return fmt.Errorf("config: title_model.base_url %q must be an http or https URL", t.BaseURL)
+	if err := validateModelBaseURL("title_model.base_url", t.BaseURL); err != nil {
+		return err
 	}
+	seen := map[string]bool{strings.TrimRight(t.BaseURL, "/"): true}
+	fallbacks := make([]string, 0, len(t.FallbackBaseURLs))
+	for i, raw := range t.FallbackBaseURLs {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		if err := validateModelBaseURL(fmt.Sprintf("title_model.fallback_base_urls[%d]", i), raw); err != nil {
+			return err
+		}
+		key := strings.TrimRight(raw, "/")
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		fallbacks = append(fallbacks, raw)
+	}
+	t.FallbackBaseURLs = fallbacks
 	if t.Model == "" {
 		return errors.New("config: title_model.model is required when title_model is configured")
 	}
@@ -120,6 +138,14 @@ func (t *TitleModelConfig) Validate() error {
 	}
 	if t.TimeoutSeconds == 0 {
 		t.TimeoutSeconds = 30
+	}
+	return nil
+}
+
+func validateModelBaseURL(field, raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return fmt.Errorf("config: %s %q must be an http or https URL", field, raw)
 	}
 	return nil
 }
@@ -139,6 +165,7 @@ type TaxonomyConfig struct {
 	GitHubExploreRef    string         `yaml:"github_explore_ref,omitempty" json:"github_explore_ref,omitempty"`
 	GitHubExploreURL    string         `yaml:"github_explore_url,omitempty" json:"github_explore_url,omitempty"`
 	BaseURL             string         `yaml:"base_url,omitempty" json:"base_url,omitempty"`
+	FallbackBaseURLs    []string       `yaml:"fallback_base_urls,omitempty" json:"fallback_base_urls,omitempty"`
 	Model               string         `yaml:"model,omitempty" json:"model,omitempty"`
 	APIKey              string         `yaml:"api_key,omitempty" json:"-"`
 	APIKeyEnv           string         `yaml:"api_key_env,omitempty" json:"api_key_env,omitempty"`
@@ -157,6 +184,11 @@ func (t *TaxonomyConfig) EffectiveModel(fallback TitleModelConfig) TitleModelCon
 	m := fallback
 	if strings.TrimSpace(t.BaseURL) != "" {
 		m.BaseURL = t.BaseURL
+		// An explicitly configured taxonomy endpoint owns its fallback chain;
+		// do not silently send taxonomy traffic to the title model's fallback.
+		m.FallbackBaseURLs = append([]string(nil), t.FallbackBaseURLs...)
+	} else if len(t.FallbackBaseURLs) > 0 {
+		m.FallbackBaseURLs = append([]string(nil), t.FallbackBaseURLs...)
 	}
 	if strings.TrimSpace(t.Model) != "" {
 		m.Model = t.Model

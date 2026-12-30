@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
@@ -107,6 +108,9 @@ func (v *Vocab) Validate() error {
 		if c.ID == "" || c.Name == "" {
 			return fmt.Errorf("vocab: concepts[%d] needs id and name", i)
 		}
+		if err := validateVocabText("name", c.Name, 80, false); err != nil {
+			return fmt.Errorf("vocab: concept %q: %w", c.ID, err)
+		}
 		if c.Category != "technology" && c.Category != "topic" {
 			return fmt.Errorf("vocab: concept %q category must be technology or topic", c.ID)
 		}
@@ -116,6 +120,9 @@ func (v *Vocab) Validate() error {
 		ids[c.ID] = true
 		if c.Target == "" || strings.Contains(c.Target, "\\") || strings.HasPrefix(c.Target, "/") {
 			return fmt.Errorf("vocab: concept %q target must be a relative vault path", c.ID)
+		}
+		if err := validateVocabText("target", c.Target, 300, true); err != nil {
+			return fmt.Errorf("vocab: concept %q: %w", c.ID, err)
 		}
 		if !strings.HasSuffix(strings.ToLower(c.Target), ".md") {
 			c.Target += ".md"
@@ -127,6 +134,11 @@ func (v *Vocab) Validate() error {
 			return fmt.Errorf("vocab: duplicate concept target %q", c.Target)
 		}
 		targets[c.Target] = true
+		if c.Tag != "" {
+			if err := validateVocabText("tag", c.Tag, 160, true); err != nil {
+				return fmt.Errorf("vocab: concept %q: %w", c.ID, err)
+			}
+		}
 		if c.Tag == "" {
 			prefix := "主题/"
 			if c.Category == "technology" {
@@ -145,6 +157,9 @@ func (v *Vocab) Validate() error {
 			a = strings.TrimSpace(a)
 			if a == "" || strings.EqualFold(a, c.Name) {
 				continue
+			}
+			if err := validateVocabText("alias", a, 80, false); err != nil {
+				return fmt.Errorf("vocab: concept %q: %w", c.ID, err)
 			}
 			key := strings.ToLower(a)
 			if seen[key] {
@@ -183,11 +198,27 @@ func (v *Vocab) Validate() error {
 			if !projectionRE.MatchString(r.Projection) {
 				return fmt.Errorf("vocab: relation %q projection must be a simple field name", r.ID)
 			}
+			if reservedProjectionKeys[r.Projection] {
+				return fmt.Errorf("vocab: relation %q projection %q conflicts with a reserved frontmatter field", r.ID, r.Projection)
+			}
 			if projections[r.Projection] {
 				return fmt.Errorf("vocab: duplicate relation projection %q", r.Projection)
 			}
 			projections[r.Projection] = true
 		}
+	}
+	return nil
+}
+
+func validateVocabText(kind, s string, maxRunes int, rejectWikiChars bool) error {
+	if strings.ContainsAny(s, "\r\n\x00") {
+		return fmt.Errorf("%s contains control/newline characters", kind)
+	}
+	if utf8.RuneCountInString(s) > maxRunes {
+		return fmt.Errorf("%s exceeds %d characters", kind, maxRunes)
+	}
+	if rejectWikiChars && strings.ContainsAny(s, "|[]{}") {
+		return fmt.Errorf("%s contains wikilink/YAML structural characters", kind)
 	}
 	return nil
 }
@@ -365,10 +396,45 @@ func (v *Vocab) WriteYAML(path string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	return os.WriteFile(path, b, 0o600)
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".s2o-vocab-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tmp.Close()
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		return err
+	}
+	if _, err := tmp.Write(b); err != nil {
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	committed = true
+	return nil
 }
 
 var projectionRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+var reservedProjectionKeys = map[string]bool{
+	"type": true, "agent": true, "session_id": true, "project": true,
+	"tech_stack": true, "topics": true, "date": true, "started_at": true,
+	"ended_at": true, "source_path": true, "parent_session": true,
+	"tags": true, "s2o_schema": true,
+}
 
 // DetectRelations projects approved relations only when both source and target
 // concept evidence occur in the same message. Evidence is deduplicated in
@@ -426,6 +492,10 @@ func DetectRelations(msgs []model.Message, v *Vocab, matches []Match) []Relation
 // Detect finds vocabulary concepts in message prose (code/quotes/negation removed).
 // Matches are ordered by first evidence message.
 func Detect(msgs []model.Message, v *Vocab) []Match {
+	if v == nil || len(v.Concepts) == 0 {
+		return nil
+	}
+	seenEvidence := map[string]map[string]bool{}
 	type matcher struct {
 		concept Concept
 		aliases []string
@@ -456,8 +526,12 @@ func Detect(msgs []model.Message, v *Vocab) []Match {
 				result[mt.concept.ID] = idx
 				matches = append(matches, Match{Concept: mt.concept})
 			}
-			// One evidence reference per message.
-			if ev := matches[idx].Evidence; len(ev) == 0 || ev[len(ev)-1] != m.ID {
+			// One evidence reference per message, regardless of message order.
+			if seenEvidence[mt.concept.ID] == nil {
+				seenEvidence[mt.concept.ID] = map[string]bool{}
+			}
+			if !seenEvidence[mt.concept.ID][m.ID] {
+				seenEvidence[mt.concept.ID][m.ID] = true
 				matches[idx].Evidence = append(matches[idx].Evidence, m.ID)
 			}
 		}
@@ -467,12 +541,23 @@ func Detect(msgs []model.Message, v *Vocab) []Match {
 
 var asciiAliasRe = regexp.MustCompile(`^[a-z0-9 _\-\.\+]+$`)
 
+var aliasRegexCache sync.Map
+
+func compiledAliasRegex(aliasLower string) *regexp.Regexp {
+	if v, ok := aliasRegexCache.Load(aliasLower); ok {
+		return v.(*regexp.Regexp)
+	}
+	re := regexp.MustCompile(`(^|[^a-z0-9_])` + regexp.QuoteMeta(aliasLower) + `([^a-z0-9_]|$)`)
+	actual, _ := aliasRegexCache.LoadOrStore(aliasLower, re)
+	return actual.(*regexp.Regexp)
+}
+
 func matchAlias(proseLower, aliasLower string) bool {
 	if aliasLower == "" {
 		return false
 	}
 	if asciiAliasRe.MatchString(aliasLower) {
-		re := regexp.MustCompile(`(^|[^a-z0-9_])` + regexp.QuoteMeta(aliasLower) + `([^a-z0-9_]|$)`)
+		re := compiledAliasRegex(aliasLower)
 		locs := re.FindAllStringSubmatchIndex(proseLower, -1)
 		for _, loc := range locs {
 			if len(loc) < 6 || loc[3] < 0 || loc[4] < 0 {

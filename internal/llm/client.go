@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -49,6 +50,7 @@ type ConversationMessage struct {
 // Client is a minimal OpenAI chat completions client.
 type Client struct {
 	BaseURL            string
+	FallbackBaseURLs   []string
 	Model              string
 	APIKey             string
 	ChatTemplateKwargs map[string]any
@@ -58,6 +60,12 @@ type Client struct {
 // NewClient builds a client for an OpenAI-compatible /chat/completions API.
 // timeout <= 0 uses DefaultTimeout.
 func NewClient(baseURL, model, apiKey string, timeout time.Duration, insecureSkipVerify bool) *Client {
+	return NewClientWithFallbacks(baseURL, nil, model, apiKey, timeout, insecureSkipVerify)
+}
+
+// NewClientWithFallbacks builds a client that tries baseURL first and then each
+// fallback URL in order. Fallbacks use the same model and credentials.
+func NewClientWithFallbacks(baseURL string, fallbackBaseURLs []string, model, apiKey string, timeout time.Duration, insecureSkipVerify bool) *Client {
 	if timeout <= 0 {
 		timeout = DefaultTimeout
 	}
@@ -71,9 +79,10 @@ func NewClient(baseURL, model, apiKey string, timeout time.Duration, insecureSki
 		transport.TLSClientConfig.InsecureSkipVerify = true // explicitly configured for an internal endpoint
 	}
 	return &Client{
-		BaseURL: strings.TrimSpace(baseURL),
-		Model:   strings.TrimSpace(model),
-		APIKey:  strings.TrimSpace(apiKey),
+		BaseURL:          strings.TrimSpace(baseURL),
+		FallbackBaseURLs: append([]string(nil), fallbackBaseURLs...),
+		Model:            strings.TrimSpace(model),
+		APIKey:           strings.TrimSpace(apiKey),
 		HTTPClient: &http.Client{
 			Timeout:   timeout,
 			Transport: transport,
@@ -110,14 +119,19 @@ type chatResponse struct {
 	} `json:"error"`
 }
 
-// thinkingForTitleEndpoint disables chain-of-thought on DeepSeek-compatible
-// endpoints. Titles need no reasoning, and leaving it on can consume the whole
-// output budget before any title is emitted.
-func thinkingForTitleEndpoint(baseURL string) *thinkingMode {
+// thinkingForEndpoint disables chain-of-thought on DeepSeek-compatible
+// endpoints. Titles and structured tags need no reasoning, and leaving it on
+// can consume the whole output budget before any content is emitted.
+func thinkingForEndpoint(baseURL string) *thinkingMode {
 	if strings.Contains(strings.ToLower(strings.TrimSpace(baseURL)), "deepseek.com") {
 		return &thinkingMode{Type: "disabled"}
 	}
 	return nil
+}
+
+// thinkingForTitleEndpoint is kept for existing callers/tests.
+func thinkingForTitleEndpoint(baseURL string) *thinkingMode {
+	return thinkingForEndpoint(baseURL)
 }
 
 func endpointFor(baseURL string) string {
@@ -182,52 +196,9 @@ func (c *Client) SummarizeConversationTitle(ctx context.Context, conversation []
 		},
 		Temperature:        0.2,
 		MaxTokens:          128,
-		Thinking:           thinkingForTitleEndpoint(c.BaseURL),
 		ChatTemplateKwargs: c.ChatTemplateKwargs,
 	}
-	body, err := json.Marshal(reqBody)
-	if err != nil {
-		return "", fmt.Errorf("marshal title request: %w", err)
-	}
-	endpoint := endpointFor(c.BaseURL)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
-	if err != nil {
-		return "", fmt.Errorf("build title request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Authorization", "Bearer "+c.APIKey)
-
-	resp, err := c.HTTPClient.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("title model request failed: %w", err)
-	}
-	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
-	if err != nil {
-		return "", fmt.Errorf("read title model response: %w", err)
-	}
-	if len(data) > maxResponseBytes {
-		return "", errors.New("title model response is too large")
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		msg := strings.TrimSpace(redact.Text(string(data)).Text)
-		if len(msg) > 300 {
-			msg = msg[:300] + "…"
-		}
-		return "", fmt.Errorf("title model HTTP %d: %s", resp.StatusCode, msg)
-	}
-	var parsed chatResponse
-	if err := json.Unmarshal(data, &parsed); err != nil {
-		return "", fmt.Errorf("decode title model response: %w", err)
-	}
-	if parsed.Error != nil && len(parsed.Choices) == 0 {
-		return "", fmt.Errorf("title model error: %s", strings.TrimSpace(redact.Text(parsed.Error.Message).Text))
-	}
-	if len(parsed.Choices) == 0 {
-		return "", errors.New("title model returned no choices")
-	}
-	content, err := parseContent(parsed.Choices[0].Message.Content)
+	content, err := c.completeChat(ctx, reqBody, "title model")
 	if err != nil {
 		return "", err
 	}
@@ -390,6 +361,177 @@ func SanitizeTitle(raw string) string {
 	return line
 }
 
+func (c *Client) endpoints() []string {
+	if c == nil {
+		return nil
+	}
+	out := make([]string, 0, 1+len(c.FallbackBaseURLs))
+	seen := map[string]bool{}
+	for _, raw := range append([]string{c.BaseURL}, c.FallbackBaseURLs...) {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		key := strings.TrimRight(raw, "/")
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, raw)
+	}
+	return out
+}
+
+func truncateRunes(s string, max int) string {
+	if max <= 0 {
+		return ""
+	}
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return string(r[:max]) + "…"
+}
+
+func retryableTransportError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return false
+	}
+	return true
+}
+
+func retryableStatus(code int) bool {
+	return code == http.StatusRequestTimeout || code == http.StatusTooManyRequests || code >= 500
+}
+
+func waitRetry(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+// completeChat sends one chat request, trying every configured endpoint in
+// order. Transient transport/5xx/429 failures are retried once with a short
+// context-aware backoff. If every endpoint fails the returned error contains
+// each endpoint's reason and no fallback to local content is attempted.
+func (c *Client) completeChat(ctx context.Context, reqBody chatRequest, label string) (string, error) {
+	endpoints := c.endpoints()
+	if len(endpoints) == 0 {
+		return "", fmt.Errorf("%s is not fully configured", label)
+	}
+	var failures []error
+	for _, baseURL := range endpoints {
+		for attempt := 0; attempt < 2; attempt++ {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+			bodyReq := reqBody
+			bodyReq.Thinking = thinkingForEndpoint(baseURL)
+			body, err := json.Marshal(bodyReq)
+			if err != nil {
+				return "", fmt.Errorf("marshal %s request: %w", label, err)
+			}
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpointFor(baseURL), bytes.NewReader(body))
+			if err != nil {
+				return "", fmt.Errorf("build %s request: %w", label, err)
+			}
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Accept", "application/json")
+			req.Header.Set("Authorization", "Bearer "+c.APIKey)
+			resp, err := c.HTTPClient.Do(req)
+			if err != nil {
+				failures = append(failures, fmt.Errorf("%s: %w", endpointFor(baseURL), err))
+				if attempt == 0 && retryableTransportError(err) && ctx.Err() == nil {
+					if werr := waitRetry(ctx, 250*time.Millisecond); werr != nil {
+						return "", werr
+					}
+					continue
+				}
+				break
+			}
+			data, readErr := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+			_ = resp.Body.Close()
+			if readErr != nil {
+				failures = append(failures, fmt.Errorf("%s: read response: %w", endpointFor(baseURL), readErr))
+				if attempt == 0 && ctx.Err() == nil {
+					if werr := waitRetry(ctx, 250*time.Millisecond); werr != nil {
+						return "", werr
+					}
+					continue
+				}
+				break
+			}
+			if len(data) > maxResponseBytes {
+				failures = append(failures, fmt.Errorf("%s: response is too large", endpointFor(baseURL)))
+				break
+			}
+			if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+				msg := strings.TrimSpace(redact.Text(string(data)).Text)
+				err := fmt.Errorf("%s: HTTP %d: %s", endpointFor(baseURL), resp.StatusCode, truncateRunes(msg, 300))
+				failures = append(failures, err)
+				if attempt == 0 && retryableStatus(resp.StatusCode) {
+					if werr := waitRetry(ctx, 250*time.Millisecond); werr != nil {
+						return "", werr
+					}
+					continue
+				}
+				break
+			}
+			var parsed chatResponse
+			if err := json.Unmarshal(data, &parsed); err != nil {
+				failures = append(failures, fmt.Errorf("%s: decode response: %w", endpointFor(baseURL), err))
+				if attempt == 0 {
+					if werr := waitRetry(ctx, 250*time.Millisecond); werr != nil {
+						return "", werr
+					}
+					continue
+				}
+				break
+			}
+			if parsed.Error != nil && len(parsed.Choices) == 0 {
+				err := fmt.Errorf("%s: error: %s", endpointFor(baseURL), truncateRunes(strings.TrimSpace(redact.Text(parsed.Error.Message).Text), 300))
+				failures = append(failures, err)
+				break
+			}
+			if len(parsed.Choices) == 0 {
+				failures = append(failures, fmt.Errorf("%s: returned no choices", endpointFor(baseURL)))
+				if attempt == 0 {
+					if werr := waitRetry(ctx, 250*time.Millisecond); werr != nil {
+						return "", werr
+					}
+					continue
+				}
+				break
+			}
+			content, err := parseContent(parsed.Choices[0].Message.Content)
+			if err != nil {
+				failures = append(failures, fmt.Errorf("%s: %w", endpointFor(baseURL), err))
+				if attempt == 0 {
+					if werr := waitRetry(ctx, 250*time.Millisecond); werr != nil {
+						return "", werr
+					}
+					continue
+				}
+				break
+			}
+			return content, nil
+		}
+	}
+	return "", fmt.Errorf("%s: all configured endpoints failed: %w", label, errors.Join(failures...))
+}
+
 // Complete sends a bounded JSON-oriented chat completion request and returns
 // the first assistant message content. Callers must redact any user data before
 // passing it in; this client performs HTTP/secret handling only.
@@ -416,45 +558,5 @@ func (c *Client) Complete(ctx context.Context, system, user string, maxTokens in
 		MaxTokens:          maxTokens,
 		ChatTemplateKwargs: c.ChatTemplateKwargs,
 	}
-	body, err := json.Marshal(reqBody)
-	if err != nil {
-		return "", fmt.Errorf("marshal model request: %w", err)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpointFor(c.BaseURL), bytes.NewReader(body))
-	if err != nil {
-		return "", fmt.Errorf("build model request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Authorization", "Bearer "+c.APIKey)
-	resp, err := c.HTTPClient.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("model request failed: %w", err)
-	}
-	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
-	if err != nil {
-		return "", fmt.Errorf("read model response: %w", err)
-	}
-	if len(data) > maxResponseBytes {
-		return "", errors.New("model response is too large")
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		msg := strings.TrimSpace(redact.Text(string(data)).Text)
-		if len(msg) > 300 {
-			msg = msg[:300] + "…"
-		}
-		return "", fmt.Errorf("model HTTP %d: %s", resp.StatusCode, msg)
-	}
-	var parsed chatResponse
-	if err := json.Unmarshal(data, &parsed); err != nil {
-		return "", fmt.Errorf("decode model response: %w", err)
-	}
-	if parsed.Error != nil && len(parsed.Choices) == 0 {
-		return "", fmt.Errorf("model error: %s", strings.TrimSpace(redact.Text(parsed.Error.Message).Text))
-	}
-	if len(parsed.Choices) == 0 {
-		return "", errors.New("model returned no choices")
-	}
-	return parseContent(parsed.Choices[0].Message.Content)
+	return c.completeChat(ctx, reqBody, "model")
 }
