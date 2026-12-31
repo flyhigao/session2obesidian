@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -964,8 +965,18 @@ func TestMaterializeDevicePrefixesDSHSessionPaths(t *testing.T) {
 
 func TestCenterProcessDeviceRetriesWhenTagGenerationFails(t *testing.T) {
 	e := setupTestEnv(t, rulesV1, ingest.ProcessConfig{MaxAttempts: 2, RetryBackoffSeconds: 10, StaleAfterMinutes: 30})
+	var tagOK atomic.Bool
 	tagSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		writeCenterChatResponse(t, w, "this is not a valid tag response")
+		if !tagOK.Load() {
+			writeCenterChatResponse(t, w, "this is not a valid tag response")
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(body), "FINAL|") {
+			writeCenterChatResponse(t, w, "FINAL|go|primary|develop|0.95|m1|Go migration plan")
+		} else {
+			writeCenterChatResponse(t, w, "TAG|Go|technology|primary|develop|0.95|m1|Go migration plan")
+		}
 	}))
 	defer tagSrv.Close()
 	if err := e.st.SetMeta("tech_taxonomy_version", "test-taxonomy"); err != nil {
@@ -996,12 +1007,20 @@ func TestCenterProcessDeviceRetriesWhenTagGenerationFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := proc.ProcessDevice(ctx, "dev-1")
-	if err == nil || !strings.Contains(err.Error(), "tag generation failed for 1 session(s)") {
-		t.Fatalf("ProcessDevice err=%v res=%+v", err, res)
+	now := time.Date(2025, 9, 1, 12, 0, 0, 0, time.UTC)
+	proc.Now = func() time.Time { return now }
+	ps1, err := proc.Process(ctx, 0)
+	if err != nil || ps1.Claimed != 1 || ps1.Retried != 1 {
+		t.Fatalf("first attempt summary=%+v err=%v", ps1, err)
 	}
-	if res == nil || res.Scan == nil || res.Scan.TagsFailed != 1 {
-		t.Fatalf("res=%+v", res)
+	now = now.Add(11 * time.Second)
+	ps2, err := proc.Process(ctx, 0)
+	if err != nil || ps2.Claimed != 1 || ps2.Failed != 1 {
+		t.Fatalf("exhausted summary=%+v err=%v", ps2, err)
+	}
+	jobs, _ := e.st.ListProcessJobs("")
+	if len(jobs) != 1 || jobs[0].Status != store.JobStatusFailed || jobs[0].Attempts != 2 {
+		t.Fatalf("jobs after exhausted retries=%+v", jobs)
 	}
 	sess, err := e.st.GetSessionBySource("pi", sourceID)
 	if err != nil {
@@ -1010,5 +1029,26 @@ func TestCenterProcessDeviceRetriesWhenTagGenerationFails(t *testing.T) {
 	state, ok, err := e.st.GetSessionTagState(sess.ID)
 	if err != nil || !ok || state.Status != "error" {
 		t.Fatalf("tag state=%+v ok=%v err=%v", state, ok, err)
+	}
+
+	// A later batch must pick the session up again even after the previous
+	// batch exhausted its retry budget.
+	placeBundle(t, e, "dev-1", "pi-main", src, "run-tag-failure-2")
+	if _, err := e.ing.Run(ctx, ingest.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	tagOK.Store(true)
+	now = now.Add(11 * time.Second)
+	ps3, err := proc.Process(ctx, 0)
+	if err != nil || ps3.Claimed != 1 || ps3.Succeeded != 1 {
+		t.Fatalf("next batch summary=%+v err=%v", ps3, err)
+	}
+	state, ok, err = e.st.GetSessionTagState(sess.ID)
+	if err != nil || !ok || state.Status != "ok" {
+		t.Fatalf("tag state after next batch=%+v ok=%v err=%v", state, ok, err)
+	}
+	tags, err := e.st.ListSessionTechTags(sess.ID)
+	if err != nil || len(tags) != 1 || tags[0].CanonicalID != "go" {
+		t.Fatalf("tags after next batch=%+v err=%v", tags, err)
 	}
 }
