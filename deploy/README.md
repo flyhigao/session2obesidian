@@ -50,20 +50,20 @@ chmod 0750 /var/lib/s2o
 
 ### 2.2 安装与启动 systemd 服务
 
-推荐使用仓库脚本 [`scripts/deploy-center.sh`](../scripts/deploy-center.sh) 构建并部署/更新服务（已有生产主机也可安全重复执行）：
+推荐使用仓库脚本 [`scripts/deploy-server.sh`](../scripts/deploy-server.sh)（即 [`scripts/deploy-center.sh`](../scripts/deploy-center.sh) 的入口别名）构建并部署/更新服务（已有生产主机也可安全重复执行）：
 
 ```bash
 # 前置：配置、token、s2o 的 Git SSH key 已按 2.1/2.3 准备好；脚本不会生成或覆盖这些文件
-sudo scripts/deploy-center.sh --dry-run     # 只打印将执行的操作，并校验当前配置
-sudo scripts/deploy-center.sh               # 构建、安装并重启 s2o-server，安装/重载 nginx
-sudo scripts/deploy-center.sh --skip-nginx  # 不管理 nginx 的主机
+sudo scripts/deploy-server.sh --dry-run     # 只打印将执行的操作，并校验当前配置
+sudo scripts/deploy-server.sh               # 构建、安装并重启 s2o-server，安装/重载 nginx
+sudo scripts/deploy-server.sh --skip-nginx  # 不管理 nginx 的主机
 ```
 
 脚本行为：
 
 - 需要 root、`python3`（PyYAML）、`install`、`systemctl`、`runuser`；从零构建还需要 Go；nginx 步骤需要 Docker 且容器 `webgate` 正在运行（可用 `--nginx-container` 改名或 `--skip-nginx` 跳过）。
 - 读取 `-c/--config`（默认 `/etc/s2o-server/config.yaml`）中的 `serve_root`、`archive_dir`、`quarantine_dir`、`work_dir`、`state_db`、`vault_repo`，创建缺失目录并把数据目录权限设为 `s2o:s2o 0750`；配置目录为 `root:s2o 0750`，配置文件为 `root:s2o 0640`；缺失 `install_id` 时自动生成 32 位十六进制标识（不覆盖已有文件）。
-- 如缺少 `s2o` 系统用户/组会自动创建；支持 `--bin PATH` 安装已有二进制（默认执行 `go build -trimpath -ldflags="-s -w"`），安装前以 `s2o` 用户运行 `config-check` 校验配置。
+- 如缺少 `s2o` 系统用户/组会自动创建；支持 `--bin PATH` 安装已有二进制（默认执行 `go build -trimpath -ldflags="-s -w -X main.version=..."`，可用 `--version` 指定版本），安装前以 `s2o` 用户运行 `config-check` 校验配置。
 - 安装 `/usr/local/bin/s2o-server` 与 `/etc/systemd/system/s2o-server.service`（自定义 `--config` 时替换 unit 中的配置路径），执行 `daemon-reload`、`enable`、`restart` 并确认服务为 active；`--no-restart` 可跳过重启。
 - 安装 [`deploy/nginx/s2o-webdav.conf`](nginx/s2o-webdav.conf) 到 `/srv/nginx/conf.d/s2o-webdav.conf`（可用 `--nginx-dest` 修改），执行 `nginx -t` 与 reload；失败时恢复旧配置。
 - 检查 `/etc/frp/frpc.toml`（可用 `S2O_FRPC_CONFIG` 指定）中 `s2o_webdav` 是否指向 `localPort = 80`，不匹配仅警告。
@@ -173,12 +173,13 @@ systemctl status frpc.service
 
 ### 3.1 构建
 
-推荐使用发布脚本在仓库根目录一次生成所有平台可执行文件、压缩包和 `SHA256SUMS`：
+推荐使用发布脚本在仓库根目录一次生成完整发布包（Agent + Server + 部署脚本 + `SHA256SUMS`）：
 
 ```bash
-scripts/build-agent-release.sh --version 0.1.0
+scripts/build-release.sh --version 0.2.0 --clean
 # 输出目录：dist/release/（被 .gitignore 忽略；--out-dir 可改）
-# 只构建部分平台：--targets linux/amd64,darwin/arm64,windows/amd64
+# 只构建部分平台：--agent-targets linux/amd64,darwin/arm64,windows/amd64
+# 仅 Agent：scripts/build-agent-release.sh --version 0.2.0
 ```
 
 - 版本号通过 `-X main.version=...` 注入二进制，并写入包内 `VERSION`；未传 `--version` 时依次取 `$S2O_AGENT_VERSION`、`git describe --tags --always --dirty`，否则为 `dev`。
@@ -207,6 +208,26 @@ GOOS=windows GOARCH=arm64 go build -trimpath -ldflags='-s -w' -o dist/s2o-agent-
 macOS 首次运行需 `chmod +x s2o-agent`；若从浏览器下载被 Gatekeeper 隔离，可执行 `xattr -dr com.apple.quarantine s2o-agent`。
 
 将对应二进制安装到稳定路径（调度器会记录可执行文件路径；移动后需重新安装调度）。**先安装稳定路径，再执行 `schedule install`**。
+
+### 3.1.1 一键部署脚本
+
+仓库根目录提供 [`scripts/deploy-agent.sh`](../scripts/deploy-agent.sh)，用于本机或 SSH 远程部署/更新 Agent（不会生成或覆盖配置与 token）：
+
+```bash
+# 本机：构建、安装到 ~/.local/bin/s2o-agent、config-check、dry-run、安装 5 分钟调度
+scripts/deploy-agent.sh --dry-run
+scripts/deploy-agent.sh
+
+# 远程（目标机需已有 config.yaml 和 token 文件；支持 Linux/macOS POSIX SSH 目标）
+scripts/deploy-agent.sh --host user@host \
+  --config /home/pi/.config/s2o-agent/config.yaml
+
+# 已有二进制 / 不安装调度 / 自定义调度间隔
+scripts/deploy-agent.sh --bin dist/s2o-agent-linux-amd64 --no-schedule
+scripts/deploy-agent.sh --interval 10
+```
+
+脚本会备份旧二进制为 `s2o-agent.bak.<timestamp>`，执行 `config-check` 与 `run --dry-run`，默认安装/更新每 5 分钟检查一次的用户级调度。Windows 请使用发布包 `.zip` 并参考 3.3 的 PowerShell 手动安装步骤。
 
 ### 3.2 设备配置与 token
 

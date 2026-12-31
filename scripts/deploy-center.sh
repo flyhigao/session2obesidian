@@ -21,6 +21,7 @@ FRPC_CONFIG="${S2O_FRPC_CONFIG:-/etc/frp/frpc.toml}"
 SKIP_NGINX=0
 NO_RESTART=0
 DRY_RUN=0
+VERSION=""
 TMP_DIR=""
 
 usage() {
@@ -42,6 +43,7 @@ Options:
   -c, --config PATH       Server config path (default: $S2O_SERVER_CONFIG or
                           /etc/s2o-server/config.yaml)
       --bin PATH          Install an existing s2o-server binary instead of building
+      --version VERSION   Version injected when building (default: git describe)
       --skip-nginx        Do not install or reload deploy/nginx/s2o-webdav.conf
       --nginx-container N Docker container running nginx (default: webgate)
       --nginx-dest PATH   Host path for nginx config (default: /srv/nginx/conf.d/s2o-webdav.conf)
@@ -86,6 +88,11 @@ while [[ $# -gt 0 ]]; do
     --bin)
       [[ $# -ge 2 ]] || die "--bin requires a path"
       BIN_SRC="$2"
+      shift 2
+      ;;
+    --version)
+      [[ $# -ge 2 ]] || die "--version requires a value"
+      VERSION="$2"
       shift 2
       ;;
     --skip-nginx)
@@ -303,10 +310,17 @@ if [[ -n "$BIN_SRC" ]]; then
   chmod 0755 "$STAGE_BIN"
 else
   command -v go >/dev/null 2>&1 || die "go is required unless --bin is supplied"
-  echo "deploy-center: building s2o-server ..."
+  if [[ -z "$VERSION" ]]; then
+    if git -C "$REPO_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+      VERSION="$(git -C "$REPO_ROOT" describe --tags --always --dirty 2>/dev/null || true)"
+    fi
+    [[ -n "$VERSION" ]] || VERSION="dev"
+  fi
+  [[ "$VERSION" =~ ^[A-Za-z0-9._+~-]+$ ]] || die "version contains unsupported characters: $VERSION"
+  echo "deploy-center: building s2o-server (version $VERSION) ..."
   (
     cd -- "$REPO_ROOT"
-    go build -trimpath -ldflags="-s -w" -o "$STAGE_BIN" ./cmd/s2o-server
+    go build -trimpath -ldflags="-s -w -X main.version=$VERSION" -o "$STAGE_BIN" ./cmd/s2o-server
   )
 fi
 [[ -x "$STAGE_BIN" ]] || die "failed to produce executable s2o-server binary"

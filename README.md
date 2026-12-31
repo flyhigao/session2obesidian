@@ -69,7 +69,7 @@ Session2Obsidian 是一套面向 AI Coding Session 的采集、清洗、归档�
 | `internal/platform` | 跨平台调度器与进程锁 |
 | `internal/llm` | 标题/标签/增强模型的 OpenAI 兼容客户端 |
 | `deploy/` | systemd、nginx 配置模板与部署/运维手册 |
-| `scripts/` | Agent 发布构建、中心服务器回填、在线备份脚本 |
+| `scripts/` | 完整发布构建、服务端/客户端部署、中心服务器回填与在线备份脚本 |
 | `PLAN.md` | 分阶段开发计划与验收记录 |
 | `design.md` | 架构、状态、渲染与 Git 发布设计 |
 | `UC.md` | 用例与实现映射 |
@@ -79,7 +79,7 @@ Session2Obsidian 是一套面向 AI Coding Session 的采集、清洗、归档�
 
 - Go **1.25.5+**
 - Git（Vault 同步需要）
-- 可选：SQLite 无需单独安装，项目使用纯 Go 实现；`scripts/backup-center.sh`、`scripts/build-agent-release.sh` 与 `scripts/deploy-center.sh` 需要 `python3`（部署脚本解析配置还需 PyYAML；nginx reload 需要 Docker）
+- 可选：SQLite 无需单独安装，项目使用纯 Go 实现；`scripts/backup-center.sh`、`scripts/build-release.sh` 与 `scripts/deploy-center.sh` 需要 `python3`（部署脚本解析配置还需 PyYAML；nginx reload 需要 Docker）；`scripts/deploy-agent.sh` 需要 `bash`，构建时还需 Go，远程部署还需 `ssh`/`scp`
 
 ## 构建与验证
 
@@ -93,18 +93,31 @@ go test -race -count=1 ./...
 go vet ./...
 ```
 
-Agent 多平台发布包：
+完整发布包（Agent + Server + 部署脚本）：
 
 ```bash
-scripts/build-agent-release.sh --version 0.1.0
-# 默认版本也可来自 S2O_AGENT_VERSION 或 git describe；输出到 dist/release/
-# 可用 --out-dir DIR、--targets linux/amd64,darwin/arm64,windows/amd64 指定子集
-# 输出：
-#   s2o-agent-windows-amd64.exe / .zip          Win64
-#   s2o-agent-darwin-arm64 / .tar.gz            Apple Silicon Mac mini
-#   s2o-agent-darwin-amd64 / .tar.gz            Intel Mac
-#   s2o-agent-linux-amd64/arm64、Windows arm64 及 SHA256SUMS
-# 压缩包内包含二进制、config.example.yaml、README.txt、VERSION；脚本生成并校验 SHA256SUMS
+scripts/build-release.sh --version 0.2.0 --clean
+# 输出到 dist/release/，生成排序并校验后的 SHA256SUMS
+# 包含：
+#   s2o-agent-<os>-<arch>[.exe] 及其 .tar.gz/.zip（linux/darwin/windows × amd64/arm64）
+#   s2o-server-linux-{amd64,arm64} 及其 .tar.gz（含 systemd unit 与 VERSION）
+#   s2o-deploy-scripts-0.2.0.tar.gz（服务端/客户端部署脚本与 deploy 模板）
+# 也可只构建 Agent：scripts/build-agent-release.sh --version 0.2.0
+```
+
+部署脚本：
+
+```bash
+# 中心服务器（root）：构建/安装 s2o-server、systemd、nginx
+sudo scripts/deploy-server.sh --dry-run
+sudo scripts/deploy-server.sh
+# deploy-server.sh 是 deploy-center.sh 的入口别名；支持 --skip-nginx / --bin / --version
+
+# 设备端（本机或 SSH 远程）：构建/安装 s2o-agent、校验配置、安装调度
+scripts/deploy-agent.sh --dry-run
+scripts/deploy-agent.sh
+scripts/deploy-agent.sh --host user@host --config /home/pi/.config/s2o-agent/config.yaml
+# 不覆盖已有 config/token；远程部署需目标机已有配置和 token
 ```
 
 ## 快速开始
@@ -135,9 +148,9 @@ bin/s2o sync
 ```bash
 # 先按 deploy/README.md 准备 /etc/s2o-server/config.yaml、token 与 s2o 的 Git SSH key
 # 本机部署/更新：构建、权限、systemd、nginx 一条命令完成（脚本不会生成或覆盖配置/密钥）
-sudo scripts/deploy-center.sh --dry-run
-sudo scripts/deploy-center.sh
-# 不使用 webgate/nginx：sudo scripts/deploy-center.sh --skip-nginx
+sudo scripts/deploy-server.sh --dry-run
+sudo scripts/deploy-server.sh
+# 不使用 webgate/nginx：sudo scripts/deploy-server.sh --skip-nginx
 
 # 手动配置校验
 bin/s2o-server config-check --config /etc/s2o-server/config.yaml

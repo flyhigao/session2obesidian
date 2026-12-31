@@ -38,6 +38,10 @@
   - 本机仍有两个已知前置边界：生产 `dufs` 继续由 `s2o-dufs.service` 运行；`frps` 公网入口/证书依赖外部服务，本机无法直接重配，已在部署文档中列为验收项/边界。
 - Agent 多平台发布包（2026-12-30）：`scripts/build-agent-release.sh` 支持 `--version`、`--out-dir`、`--targets`（默认 Linux/macOS/Windows amd64+arm64），版本通过 `-X main.version` 注入；每个 tar.gz/zip 顶层目录含二进制、`config.example.yaml`、`README.txt`、`VERSION`，同时输出原始二进制与 `SHA256SUMS` 并自动校验；`hostinfo` 的 Linux 专用测试拆到 `internal/hostinfo/hostinfo_linux_test.go`，保证 macOS/Windows 测试包可编译。
 - 发布与部署脚本（2026-12-30）：新增 `scripts/deploy-center.sh`（`--dry-run` 预演；构建或 `--bin` 已有二进制、创建用户/目录与权限、以 s2o 校验配置、安装 systemd 服务并重启验证、安装/重载 nginx、检查 frpc；支持 `--skip-nginx`、`--no-restart`），新增 `deploy/agent/config.example.yaml` 与 `deploy/agent/README.txt` 并打包进客户端发布包；`README.md`/`deploy/README.md` 已补充用法。GitHub Release `v0.1` 已创建并上传 13 个资产（tag `v0.1` 指向 README 提交 `508ceba`）；本轮脚本完成后另建 tag `0.1`。Win64 用 `dist/release/s2o-agent-windows-amd64.exe`/`.zip`；Apple Silicon Mac mini 用 `s2o-agent-darwin-arm64`/`.tar.gz`，Intel Mac mini 用 `s2o-agent-darwin-amd64`/`.tar.gz`。
+- v0.2.0 发布与部署脚本（2026-12-31）：
+  - 新增 `scripts/build-release.sh`：一次构建 Agent（linux/darwin/windows × amd64/arm64）、服务端（linux amd64/arm64，含 systemd unit 与 VERSION）与 `s2o-deploy-scripts-<version>.tar.gz`，生成并校验 `SHA256SUMS`；`scripts/build-agent-release.sh` 保留用于仅构建 Agent。
+  - 新增 `scripts/deploy-agent.sh`（本机或 `--host USER@HOST` 远程安装/更新 Agent，备份旧二进制，执行 `config-check`、`run --dry-run`，默认安装 5 分钟用户级调度；不覆盖 config/token）与 `scripts/deploy-server.sh`（`deploy-center.sh` 的入口别名）。`deploy-center.sh` 支持 `--version` 并注入服务端版本。
+  - 当前版本号更新为 `0.2.0`（支持 `-X main.version` 注入）；完整构建产物在 `dist/release/`，已生成最新发布包并校验。
 - 下一步：后续按 `deploy/README.md` 定期备份、监控 journald/磁盘并轮换临时复用的 Git SSH key；设备端可分发带 `config.example.yaml`/`README.txt`/`VERSION` 的新版发布包。
 
 ## 1. 源码仓库与基线
