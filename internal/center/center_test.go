@@ -961,3 +961,54 @@ func TestMaterializeDevicePrefixesDSHSessionPaths(t *testing.T) {
 		t.Fatalf("materialized DSH session not under sessions/: %v", err)
 	}
 }
+
+func TestCenterProcessDeviceRetriesWhenTagGenerationFails(t *testing.T) {
+	e := setupTestEnv(t, rulesV1, ingest.ProcessConfig{MaxAttempts: 2, RetryBackoffSeconds: 10, StaleAfterMinutes: 30})
+	tagSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeCenterChatResponse(t, w, "this is not a valid tag response")
+	}))
+	defer tagSrv.Close()
+	if err := e.st.SetMeta("tech_taxonomy_version", "test-taxonomy"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.UpsertTechTaxonomyEntry(store.TechTaxonomyEntry{
+		CanonicalID: "go", Name: "Go", Category: "language", Tag: "go",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e.cfg.Taxonomy = config.TaxonomyConfig{
+		Enabled: true, BaseURL: tagSrv.URL + "/v1", Model: "tag-model", APIKey: "test-key",
+		TimeoutSeconds: 5, PromptVersion: "test-tags",
+	}
+	const sourceID = "pi-tag-failure-1"
+	src := writeSessionJSONL(t, filepath.Join(e.root, "src"), "session.jsonl", sourceID, e.projectDir, []string{
+		"Go migration plan",
+		"Assistant answer",
+		"Second question about Go",
+		"Third question about SQLite",
+	})
+	placeBundle(t, e, "dev-1", "pi-main", src, "run-tag-failure-1")
+	ctx := context.Background()
+	if _, err := e.ing.Run(ctx, ingest.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	proc, err := NewProcessor(e.cfg, e.st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := proc.ProcessDevice(ctx, "dev-1")
+	if err == nil || !strings.Contains(err.Error(), "tag generation failed for 1 session(s)") {
+		t.Fatalf("ProcessDevice err=%v res=%+v", err, res)
+	}
+	if res == nil || res.Scan == nil || res.Scan.TagsFailed != 1 {
+		t.Fatalf("res=%+v", res)
+	}
+	sess, err := e.st.GetSessionBySource("pi", sourceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, ok, err := e.st.GetSessionTagState(sess.ID)
+	if err != nil || !ok || state.Status != "error" {
+		t.Fatalf("tag state=%+v ok=%v err=%v", state, ok, err)
+	}
+}

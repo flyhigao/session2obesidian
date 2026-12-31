@@ -236,6 +236,9 @@ func (p *Processor) ProcessDevice(ctx context.Context, deviceID string) (*Device
 	}
 	res.Sync = syncRes
 	res.Published = syncRes != nil && (syncRes.Pushed || syncRes.Committed || syncRes.Status == "pushed" || syncRes.Status == "committed")
+	if scan.TagsFailed > 0 {
+		return res, fmt.Errorf("tag generation failed for %d session(s)", scan.TagsFailed)
+	}
 	return res, nil
 }
 
