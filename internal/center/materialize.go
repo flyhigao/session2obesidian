@@ -102,7 +102,7 @@ func MaterializeDevice(ctx context.Context, cfg *ingest.Config, st *store.Store,
 		if err != nil {
 			return nil, fmt.Errorf("blob %s path: %w", f.SHA256, err)
 		}
-		dest := filepath.Join(tmpDir, f.SourceID, filepath.FromSlash(cleanRel))
+		dest := filepath.Join(tmpDir, f.SourceID, filepath.FromSlash(materializedRelativePath(f.Agent, cleanRel)))
 		if err := copyBlobValidated(ctx, blobPath, dest, f.Size, f.SHA256); err != nil {
 			return nil, fmt.Errorf("materialize %s/%s: %w", f.SourceID, cleanRel, err)
 		}
@@ -130,6 +130,17 @@ func MaterializeDevice(ctx context.Context, cfg *ingest.Config, st *store.Store,
 		Files:        len(files),
 		Sources:      len(ids),
 	}, nil
+}
+
+// materializedRelativePath keeps DSH session files under sessions/ in the
+// materialized view. Agent source roots may be either a DSH home directory
+// (relative paths already start with sessions/) or the sessions directory
+// itself (relative paths start with the project slug).
+func materializedRelativePath(agent, cleanRel string) string {
+	if agent == "dsh" && cleanRel != "sessions" && !strings.HasPrefix(cleanRel, "sessions/") {
+		return "sessions/" + cleanRel
+	}
+	return cleanRel
 }
 
 func resolveArchivePath(archiveDir, rel string) (string, error) {

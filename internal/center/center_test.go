@@ -911,3 +911,53 @@ func TestCenterServerModelStorageAndHumanDecisionsPersist(t *testing.T) {
 }
 
 var _ = errors.Is
+
+func TestMaterializeDevicePrefixesDSHSessionPaths(t *testing.T) {
+	e := setupTestEnv(t, rulesV1, ingest.ProcessConfig{})
+	rel := "--home-gao-temp--/2026-12-31T00-00-00-000Z_abc/session.jsonl"
+	srcRoot := t.TempDir()
+	src := filepath.Join(srcRoot, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(src), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(src, []byte("{}\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	manifest := bundle.Manifest{
+		SchemaVersion: bundle.SchemaVersion,
+		DeviceID:      "dev-1",
+		DeviceName:    "laptop",
+		CapturedAt:    "2026-12-29T12:00:00Z",
+		Slot:          "20261229T1200",
+		Timezone:      "UTC",
+		FullSnapshot:  true,
+		RunID:         "run-dsh-root",
+		BundleIndex:   1,
+		BundleCount:   1,
+		Sources:       []bundle.Source{{ID: "dsh-main", Agent: "dsh"}},
+	}
+	var buf bytes.Buffer
+	_, sha, err := bundle.Pack(manifest, []bundle.FileInput{{
+		SourceID: "dsh-main", Agent: "dsh", RelativePath: rel, Path: src,
+	}}, &buf, bundle.DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	name, err := bundle.BundleName(manifest.Slot, manifest.BundleIndex, sha)
+	if err != nil {
+		t.Fatal(err)
+	}
+	placeBundlePayload(t, e, "dev-1", name, append([]byte(nil), buf.Bytes()...), manifest.RunID)
+	ctx := context.Background()
+	if _, err := e.ing.Run(ctx, ingest.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	mat, err := MaterializeDevice(ctx, e.cfg, e.st, "dev-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(mat.WorkRoot, "dsh-main", "sessions", filepath.FromSlash(rel))
+	if _, err := os.Stat(want); err != nil {
+		t.Fatalf("materialized DSH session not under sessions/: %v", err)
+	}
+}
