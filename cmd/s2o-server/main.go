@@ -71,7 +71,7 @@ Usage:
   s2o-server retitle --config <path> --device <device-id> --session <id> [--json]
   s2o-server taxonomy sync --config <path> [--json]
   s2o-server tags rebuild --config <path> (--all | --session <id>) [--json]
-  s2o-server run --config <path> [--once] [--interval 30s] [--device <device-id>] [--json]
+  s2o-server run --config <path> [--once] [--interval 30s] [--error-retry-interval 30m] [--device <device-id>] [--json]
   s2o-server status --config <path> [--json]
   s2o-server version
 
@@ -359,8 +359,9 @@ func cmdProcess(args []string) int {
 }
 
 type runSummary struct {
-	Ingest  ingest.Summary `json:"ingest"`
-	Process center.Summary `json:"process"`
+	Ingest         ingest.Summary               `json:"ingest"`
+	Process        center.Summary               `json:"process"`
+	FailedTagRetry *center.FailedTagRetryResult `json:"failed_tag_retry,omitempty"`
 }
 
 func cmdRetitle(args []string) int {
@@ -549,6 +550,7 @@ func cmdRun(args []string) int {
 	once := fs.Bool("once", false, "run ingest and process once and exit")
 	device := fs.String("device", "", "only ingest one device id")
 	interval := fs.Duration("interval", 30*time.Second, "poll interval when --once is not set")
+	errorRetryInterval := fs.Duration("error-retry-interval", 30*time.Minute, "retry accumulated failed tag sessions at this interval (0 disables)")
 	asJSON := fs.Bool("json", false, "JSON output")
 	if help, err := parse(fs, args); err != nil {
 		return failf("%v", err)
@@ -559,12 +561,16 @@ func cmdRun(args []string) int {
 	if *interval <= 0 {
 		return failf("--interval must be positive")
 	}
+	if *errorRetryInterval < 0 {
+		return failf("--error-retry-interval must not be negative")
+	}
 	_, st, ing, proc, err := openProcessor(*configPath)
 	if err != nil {
 		return failf("%v", err)
 	}
 	defer st.Close()
 
+	lastErrorRetry := time.Time{}
 	runOnce := func(ctx context.Context) (runSummary, error) {
 		var sum runSummary
 		ingSum, err := ing.Run(ctx, ingest.Options{DeviceID: *device})
@@ -577,6 +583,14 @@ func cmdRun(args []string) int {
 			return sum, fmt.Errorf("process: %w", err)
 		}
 		sum.Process = procSum
+		if *errorRetryInterval > 0 && (lastErrorRetry.IsZero() || time.Since(lastErrorRetry) >= *errorRetryInterval) {
+			lastErrorRetry = time.Now()
+			tagRes, terr := proc.RetryFailedTags(ctx)
+			sum.FailedTagRetry = &tagRes
+			if terr != nil {
+				return sum, fmt.Errorf("retry failed tags: %w", terr)
+			}
+		}
 		return sum, nil
 	}
 	report := func(sum runSummary) {
@@ -587,6 +601,10 @@ func cmdRun(args []string) int {
 		fmt.Printf("run: ingest scanned=%d archived=%d duplicates=%d quarantined=%d jobs=%d; process claimed=%d succeeded=%d retried=%d failed=%d\n",
 			sum.Ingest.Scanned, sum.Ingest.Archived, sum.Ingest.Duplicates, sum.Ingest.Quarantined, sum.Ingest.Jobs,
 			sum.Process.Claimed, sum.Process.Succeeded, sum.Process.Retried, sum.Process.Failed)
+		if sum.FailedTagRetry != nil && sum.FailedTagRetry.Attempted > 0 {
+			fmt.Printf("retry failed tags: attempted=%d succeeded=%d failed=%d\n",
+				sum.FailedTagRetry.Attempted, sum.FailedTagRetry.Succeeded, sum.FailedTagRetry.Failed)
+		}
 		reportProcess(sum.Process)
 	}
 	if *once {

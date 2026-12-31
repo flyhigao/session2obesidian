@@ -231,10 +231,12 @@ func TestLatestDueSlot(t *testing.T) {
 		want string
 	}{
 		{time.Date(2026, 12, 29, 0, 0, 0, 0, loc), "20261229T0000"},
-		{time.Date(2026, 12, 29, 11, 59, 59, 0, loc), "20261229T0000"},
+		{time.Date(2026, 12, 29, 2, 59, 59, 0, loc), "20261229T0000"},
+		{time.Date(2026, 12, 29, 3, 0, 0, 0, loc), "20261229T0300"},
+		{time.Date(2026, 12, 29, 11, 59, 59, 0, loc), "20261229T0900"},
 		{time.Date(2026, 12, 29, 12, 0, 0, 0, loc), "20261229T1200"},
-		{time.Date(2026, 12, 29, 23, 59, 0, 0, loc), "20261229T1200"},
-		{time.Date(2026, 12, 30, 1, 0, 0, 0, time.UTC), "20261230T0000"},
+		{time.Date(2026, 12, 29, 23, 59, 0, 0, loc), "20261229T2100"},
+		{time.Date(2026, 12, 29, 16, 0, 0, 0, time.UTC), "20261230T0000"},
 	}
 	for _, tc := range cases {
 		got, start, err := LatestDueSlot(tc.now, loc)

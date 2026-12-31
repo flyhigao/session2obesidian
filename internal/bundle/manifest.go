@@ -143,15 +143,15 @@ type Unpacked struct {
 	Files    map[string]FileEntry
 }
 
-// SlotStart validates a slot label (YYYYMMDDTHHMM at 00:00 or 12:00) and
-// returns its local start time.
+// SlotStart validates a slot label (YYYYMMDDTHHMM on a 3-hour boundary:
+// 00:00, 03:00, ..., 21:00) and returns its local start time.
 func SlotStart(slot string) (time.Time, error) {
 	t, err := time.Parse("20060102T1504", slot)
 	if err != nil {
 		return time.Time{}, fmt.Errorf("invalid slot %q: expected YYYYMMDDTHHMM", slot)
 	}
-	if t.Hour() != 0 && t.Hour() != 12 || t.Minute() != 0 {
-		return time.Time{}, fmt.Errorf("invalid slot %q: only 00:00 and 12:00 are allowed", slot)
+	if t.Minute() != 0 || t.Hour()%3 != 0 {
+		return time.Time{}, fmt.Errorf("invalid slot %q: only three-hour boundaries (00:00, 03:00, ..., 21:00) are allowed", slot)
 	}
 	return t, nil
 }

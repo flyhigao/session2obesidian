@@ -55,6 +55,59 @@ type Summary struct {
 	Jobs      []JobResult `json:"jobs,omitempty"`
 }
 
+// FailedTagRetryResult summarizes a periodic retry pass over sessions whose
+// tag generation previously failed.
+type FailedTagRetryResult struct {
+	Attempted int      `json:"attempted"`
+	Succeeded int      `json:"succeeded"`
+	Failed    int      `json:"failed"`
+	Errors    []string `json:"errors,omitempty"`
+}
+
+// RetryFailedTags regenerates tags for sessions whose previous tag generation
+// ended in error, re-renders their managed notes and syncs the vault. It is
+// intended to run periodically even when no new device bundle arrives.
+func (p *Processor) RetryFailedTags(ctx context.Context) (FailedTagRetryResult, error) {
+	var res FailedTagRetryResult
+	states, err := p.st.ListFailedSessionTagStates()
+	if err != nil {
+		return res, fmt.Errorf("list failed tag states: %w", err)
+	}
+	if len(states) == 0 {
+		return res, nil
+	}
+	appCfg, err := BuildAppConfig(p.cfg, p.cfg.DeviceID, nil)
+	if err != nil {
+		return res, err
+	}
+	a, err := app.OpenWithStore(appCfg, p.cfg.StateDB, p.st)
+	if err != nil {
+		return res, err
+	}
+	defer a.Close()
+	res.Attempted = len(states)
+	for _, st := range states {
+		if err := ctx.Err(); err != nil {
+			return res, err
+		}
+		if _, err := a.RebuildSessionTagsByID(ctx, st.SessionID, true); err != nil {
+			res.Failed++
+			res.Errors = append(res.Errors, fmt.Sprintf("session %d: %v", st.SessionID, err))
+			continue
+		}
+		res.Succeeded++
+	}
+	if res.Succeeded > 0 {
+		if _, err := a.Sync(ctx, "s2o-server retry failed tags"); err != nil && !strings.Contains(err.Error(), "no managed notes to sync") {
+			return res, fmt.Errorf("sync: %w", err)
+		}
+	}
+	if res.Failed > 0 {
+		return res, fmt.Errorf("tag retry failed for %d session(s): %s", res.Failed, strings.Join(res.Errors, "; "))
+	}
+	return res, nil
+}
+
 // NewProcessor validates the processing configuration and returns a worker.
 func NewProcessor(cfg *ingest.Config, st *store.Store) (*Processor, error) {
 	if cfg == nil {

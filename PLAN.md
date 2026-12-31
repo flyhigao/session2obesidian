@@ -14,7 +14,7 @@
 | 根路径 | 不要求根路径友好；继续使用 `path-prefix: /dav`，Agent 直接配置完整 inbox URL |
 | 凭证与隔离 | dufs 按设备配置账号与路径权限；当前 `dev-1` 只允许 `/dev-1:rw`，后续每台设备独立账号 |
 | 上传入口 | `https://s2o.codet.net/dav/<device-id>/inbox/` |
-| 上传时间 | 设备本地时区每天 `12:00` 和次日 `00:00` 各一次；错过时在下次启动/网络恢复后补传 |
+| 上传时间 | 设备本地时区每 3 小时一次（`00:00`、`03:00`、…、`21:00`）；错过时在下次启动/网络恢复后补传 |
 | 单机模式 | 保留现有 `cmd/s2o` 单机模式与全部测试，不破坏已有流程 |
 | 新入口 | 新增独立二进制：`cmd/s2o-agent`（设备端）和 `cmd/s2o-server`（中心服务器端） |
 | 历史迁移 | 首版不迁移旧设备 SQLite/vault，从新上传开始；保留后续导入原始归档的扩展点 |
@@ -121,7 +121,7 @@ files/<source-id>/<相对路径>
 
 - `schema_version` 固定 `1`；未知版本拒绝并保留在 inbox/quarantine 等待人工处理。
 - `device_id` 只允许小写字母、数字、连字符，长度 1–64；必须与上传目录中的设备 ID 一致。
-- `slot` 格式 `YYYYMMDDTHHMM`，只允许本地 `00:00` 与 `12:00` 两个 slot。
+- `slot` 格式 `YYYYMMDDTHHMM`，只允许本地 3 小时边界（`00:00`、`03:00`、…、`21:00`）。
 - `captured_at`、`mtime` 使用 RFC3339 带 offset。
 - `files[].path` 必须等于 `files/<source_id>/<relative_path>`。
 - `relative_path` 不接受绝对路径、盘符、空段、`.`、`..`、反斜杠、NUL。
@@ -201,7 +201,7 @@ func UnpackSafe(r io.Reader, dst string, maxLimits Limits) (Unpacked, error)
 - 增量游标（本地 JSON，不使用 SQLite）：记录 `device_id`、已上传的 source/file/size/mtime/sha256、上次成功 slot；
 - 生成 bundle 并缓存待上传包；
 - WebDAV 客户端：HTTPS Basic 认证、PUT `.part`、MOVE 到正式名、超时、重试与错误分类；
-- slot 调度：本地时区判断当前应处理的 `12:00`/`00:00`，启动时补传错过 slot；
+- slot 调度：本地时区判断当前应处理的 3 小时 slot，启动时补传错过 slot；
 - 本地状态只在 MOVE 成功后提交；游标损坏或缺失时执行全量上传；
 - 不上传任何符号链接目标或允许目录之外的文件。
 

@@ -1052,3 +1052,73 @@ func TestCenterProcessDeviceRetriesWhenTagGenerationFails(t *testing.T) {
 		t.Fatalf("tags after next batch=%+v err=%v", tags, err)
 	}
 }
+
+func TestCenterRetryFailedTagsWithoutNewBatch(t *testing.T) {
+	e := setupTestEnv(t, rulesV1, ingest.ProcessConfig{MaxAttempts: 2, RetryBackoffSeconds: 10, StaleAfterMinutes: 30})
+	var tagOK atomic.Bool
+	tagSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !tagOK.Load() {
+			writeCenterChatResponse(t, w, "not a valid tag response")
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(body), "FINAL|") {
+			writeCenterChatResponse(t, w, "FINAL|go|primary|develop|0.95|m1|Go migration plan")
+		} else {
+			writeCenterChatResponse(t, w, "TAG|Go|technology|primary|develop|0.95|m1|Go migration plan")
+		}
+	}))
+	defer tagSrv.Close()
+	if err := e.st.SetMeta("tech_taxonomy_version", "test-taxonomy"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.UpsertTechTaxonomyEntry(store.TechTaxonomyEntry{
+		CanonicalID: "go", Name: "Go", Category: "language", Tag: "go",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e.cfg.Taxonomy = config.TaxonomyConfig{
+		Enabled: true, BaseURL: tagSrv.URL + "/v1", Model: "tag-model", APIKey: "test-key",
+		TimeoutSeconds: 5, PromptVersion: "test-tags",
+	}
+	const sourceID = "pi-tag-periodic-retry-1"
+	src := writeSessionJSONL(t, filepath.Join(e.root, "src"), "session.jsonl", sourceID, e.projectDir, []string{
+		"Go migration plan",
+		"Assistant answer",
+		"Second question about Go",
+		"Third question about SQLite",
+	})
+	placeBundle(t, e, "dev-1", "pi-main", src, "run-tag-periodic-retry-1")
+	ctx := context.Background()
+	if _, err := e.ing.Run(ctx, ingest.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	proc, err := NewProcessor(e.cfg, e.st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := proc.ProcessDevice(ctx, "dev-1"); err == nil || !strings.Contains(err.Error(), "tag generation failed for 1 session(s)") {
+		t.Fatalf("expected tag failure, got %v", err)
+	}
+	sess, err := e.st.GetSessionBySource("pi", sourceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tagOK.Store(true)
+	res, err := proc.RetryFailedTags(ctx)
+	if err != nil || res.Attempted != 1 || res.Succeeded != 1 || res.Failed != 0 {
+		t.Fatalf("RetryFailedTags res=%+v err=%v", res, err)
+	}
+	state, ok, err := e.st.GetSessionTagState(sess.ID)
+	if err != nil || !ok || state.Status != "ok" {
+		t.Fatalf("tag state=%+v ok=%v err=%v", state, ok, err)
+	}
+	tags, err := e.st.ListSessionTechTags(sess.ID)
+	if err != nil || len(tags) != 1 || tags[0].CanonicalID != "go" {
+		t.Fatalf("tags=%+v err=%v", tags, err)
+	}
+	res, err = proc.RetryFailedTags(ctx)
+	if err != nil || res.Attempted != 0 {
+		t.Fatalf("second RetryFailedTags res=%+v err=%v", res, err)
+	}
+}

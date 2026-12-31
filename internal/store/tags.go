@@ -335,6 +335,25 @@ func (s *Store) GetSessionTagState(sessionID int64) (*SessionTagState, bool, err
 	return &st, true, nil
 }
 
+// ListFailedSessionTagStates returns every session whose last tag generation
+// attempt failed, ordered by session id.
+func (s *Store) ListFailedSessionTagStates() ([]SessionTagState, error) {
+	rows, err := s.db.Query(`SELECT session_id, source_hash, taxonomy_version, prompt_version, model, status, error, updated_at FROM session_tag_state WHERE status='error' ORDER BY session_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []SessionTagState
+	for rows.Next() {
+		var st SessionTagState
+		if err := rows.Scan(&st.SessionID, &st.SourceHash, &st.TaxonomyVersion, &st.PromptVersion, &st.Model, &st.Status, &st.Error, &st.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, st)
+	}
+	return out, rows.Err()
+}
+
 // SetSessionTagState upserts generation state for a session.
 func (s *Store) SetSessionTagState(st SessionTagState) error {
 	_, err := s.db.Exec(`INSERT INTO session_tag_state(session_id, source_hash, taxonomy_version, prompt_version, model, status, error, updated_at) VALUES(?,?,?,?,?,?,?,?)

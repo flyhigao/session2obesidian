@@ -97,12 +97,12 @@ func TestPackUnpackRoundTrip(t *testing.T) {
 }
 
 func TestSlotAndBundleName(t *testing.T) {
-	for _, slot := range []string{"20261229T0000", "20261229T1200"} {
+	for _, slot := range []string{"20261229T0000", "20261229T0300", "20261229T1200", "20261229T1500", "20261229T2100"} {
 		if _, err := SlotStart(slot); err != nil {
 			t.Errorf("SlotStart(%q): %v", slot, err)
 		}
 	}
-	for _, slot := range []string{"20261229T0012", "2026-12-29T12:00", "20261229T2400", "bad"} {
+	for _, slot := range []string{"20261229T0012", "20261229T0100", "20261229T0200", "20261229T1300", "2026-12-29T12:00", "20261229T2400", "bad"} {
 		if _, err := SlotStart(slot); err == nil {
 			t.Errorf("SlotStart(%q) accepted invalid slot", slot)
 		}

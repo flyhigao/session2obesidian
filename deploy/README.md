@@ -82,10 +82,10 @@ journalctl -u s2o-server.service -f
 服务文件位于 [`deploy/systemd/s2o-server.service`](systemd/s2o-server.service)，以 `s2o` 用户运行：
 
 ```text
-ExecStart=/usr/local/bin/s2o-server run --config /etc/s2o-server/config.yaml --interval 30s
+ExecStart=/usr/local/bin/s2o-server run --config /etc/s2o-server/config.yaml --interval 30s --error-retry-interval 30m
 ```
 
-`run` 是单一常驻循环（ingest+process），不需要额外 timer。服务退出码非零会自动重启，`SIGTERM` 停循环。部署前先验证配置：
+`run` 是单一常驻循环（ingest+process），不需要额外 timer；默认每 30 秒轮询新 bundle，并且每 30 分钟（`--error-retry-interval 30m`）重新扫描并重试之前累计的标签失败会话。服务退出码非零会自动重启，`SIGTERM` 停循环。部署前先验证配置：
 
 ```bash
 runuser -u s2o -- /usr/local/bin/s2o-server config-check --config /etc/s2o-server/config.yaml
@@ -244,7 +244,7 @@ s2o-agent run --config ~/.config/s2o-agent/config.yaml --force     # 忽略当�
 s2o-agent schedule status --config ~/.config/s2o-agent/config.yaml
 ```
 
-Agent 按本地时区每日 `00:00`/`12:00` 两个 slot 上传；`run` 可以高频唤起，但同一 slot 已经完整检查后会跳过，除非 `--force`/`--full`。`--dry-run` 不写状态、不上传。上传使用 `PUT <.tar.gz>.part` 后 `MOVE` 到目标名；服务端只消费完整 `.tar.gz`。
+Agent 按本地时区每 3 小时一个 slot（`00:00`、`03:00`、`06:00`、`09:00`、`12:00`、`15:00`、`18:00`、`21:00`）上传；`run` 可以高频唤起，但同一 slot 已经完整检查后会跳过，除非 `--force`/`--full`。`--dry-run` 不写状态、不上传。上传使用 `PUT <.tar.gz>.part` 后 `MOVE` 到目标名；服务端只消费完整 `.tar.gz`。
 
 ### 3.3 设备端定时任务
 
