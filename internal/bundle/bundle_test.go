@@ -97,12 +97,12 @@ func TestPackUnpackRoundTrip(t *testing.T) {
 }
 
 func TestSlotAndBundleName(t *testing.T) {
-	for _, slot := range []string{"20261229T0000", "20261229T0300", "20261229T1200", "20261229T1500", "20261229T2100"} {
+	for _, slot := range []string{"20261229T0000", "20261229T0100", "20261229T0300", "20261229T1200", "20261229T1500", "20261229T2100", "20261229T2300"} {
 		if _, err := SlotStart(slot); err != nil {
 			t.Errorf("SlotStart(%q): %v", slot, err)
 		}
 	}
-	for _, slot := range []string{"20261229T0012", "20261229T0100", "20261229T0200", "20261229T1300", "2026-12-29T12:00", "20261229T2400", "bad"} {
+	for _, slot := range []string{"20261229T0012", "20261229T1201", "2026-12-29T12:00", "20261229T2400", "bad"} {
 		if _, err := SlotStart(slot); err == nil {
 			t.Errorf("SlotStart(%q) accepted invalid slot", slot)
 		}
@@ -127,7 +127,7 @@ func TestValidateManifestRejectsInvalid(t *testing.T) {
 	cases := map[string]func(*Manifest){
 		"schema":         func(m *Manifest) { m.SchemaVersion = 2 },
 		"device id":      func(m *Manifest) { m.DeviceID = "../dev" },
-		"slot":           func(m *Manifest) { m.Slot = "20261229T1300" },
+		"slot":           func(m *Manifest) { m.Slot = "20261229T1201" },
 		"captured_at":    func(m *Manifest) { m.CapturedAt = "yesterday" },
 		"timezone":       func(m *Manifest) { m.Timezone = "Not/AZone" },
 		"no files":       func(m *Manifest) { m.Files = nil },

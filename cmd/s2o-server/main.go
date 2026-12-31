@@ -550,7 +550,7 @@ func cmdRun(args []string) int {
 	once := fs.Bool("once", false, "run ingest and process once and exit")
 	device := fs.String("device", "", "only ingest one device id")
 	interval := fs.Duration("interval", 30*time.Second, "poll interval when --once is not set")
-	errorRetryInterval := fs.Duration("error-retry-interval", 30*time.Minute, "retry accumulated failed tag sessions at this interval (0 disables)")
+	errorRetryInterval := fs.Duration("error-retry-interval", 0, "override process.failed_tag_retry_minutes from config (0 uses config)")
 	asJSON := fs.Bool("json", false, "JSON output")
 	if help, err := parse(fs, args); err != nil {
 		return failf("%v", err)
@@ -564,11 +564,15 @@ func cmdRun(args []string) int {
 	if *errorRetryInterval < 0 {
 		return failf("--error-retry-interval must not be negative")
 	}
-	_, st, ing, proc, err := openProcessor(*configPath)
+	cfg, st, ing, proc, err := openProcessor(*configPath)
 	if err != nil {
 		return failf("%v", err)
 	}
 	defer st.Close()
+	retryInterval := time.Duration(cfg.Process.FailedTagRetryMinutes) * time.Minute
+	if *errorRetryInterval > 0 {
+		retryInterval = *errorRetryInterval
+	}
 
 	lastErrorRetry := time.Time{}
 	runOnce := func(ctx context.Context) (runSummary, error) {
@@ -583,7 +587,7 @@ func cmdRun(args []string) int {
 			return sum, fmt.Errorf("process: %w", err)
 		}
 		sum.Process = procSum
-		if *errorRetryInterval > 0 && (lastErrorRetry.IsZero() || time.Since(lastErrorRetry) >= *errorRetryInterval) {
+		if retryInterval > 0 && (lastErrorRetry.IsZero() || time.Since(lastErrorRetry) >= retryInterval) {
 			lastErrorRetry = time.Now()
 			tagRes, terr := proc.RetryFailedTags(ctx)
 			sum.FailedTagRetry = &tagRes

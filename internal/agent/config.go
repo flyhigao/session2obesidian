@@ -28,23 +28,33 @@ const ConfigSchema = 1
 // Config is the s2o-agent YAML configuration after validation and path
 // expansion.
 type Config struct {
-	Schema         int            `yaml:"schema"`
-	DeviceID       string         `yaml:"device_id"`
-	DeviceName     string         `yaml:"device_name,omitempty"`
-	Timezone       string         `yaml:"timezone"`
-	WebDAVURL      string         `yaml:"webdav_url"`
-	Username       string         `yaml:"username"`
-	TokenEnv       string         `yaml:"token_env,omitempty"`
-	TokenFile      string         `yaml:"token_file,omitempty"`
-	StateFile      string         `yaml:"state_file,omitempty"`
-	CacheDir       string         `yaml:"cache_dir,omitempty"`
-	MaxBundleBytes int64          `yaml:"max_bundle_bytes,omitempty"`
-	Sources        []SourceConfig `yaml:"sources"`
+	Schema              int            `yaml:"schema"`
+	DeviceID            string         `yaml:"device_id"`
+	DeviceName          string         `yaml:"device_name,omitempty"`
+	Timezone            string         `yaml:"timezone"`
+	WebDAVURL           string         `yaml:"webdav_url"`
+	Username            string         `yaml:"username"`
+	TokenEnv            string         `yaml:"token_env,omitempty"`
+	TokenFile           string         `yaml:"token_file,omitempty"`
+	StateFile           string         `yaml:"state_file,omitempty"`
+	CacheDir            string         `yaml:"cache_dir,omitempty"`
+	MaxBundleBytes      int64          `yaml:"max_bundle_bytes,omitempty"`
+	UploadIntervalHours int            `yaml:"upload_interval_hours,omitempty"`
+	Sources             []SourceConfig `yaml:"sources"`
 
 	// ConfigPath is the absolute path to the loaded config file.
 	ConfigPath string `yaml:"-"`
 	// Location is the loaded timezone.
 	Location *time.Location `yaml:"-"`
+}
+
+// UploadInterval returns the configured upload slot interval in hours,
+// defaulting to DefaultUploadIntervalHours when unset.
+func (c *Config) UploadInterval() int {
+	if c == nil || c.UploadIntervalHours <= 0 {
+		return DefaultUploadIntervalHours
+	}
+	return c.UploadIntervalHours
 }
 
 // DisplayName returns the configured device name, or the detected
@@ -214,6 +224,12 @@ func (c *Config) normalize(configDir string) error {
 	}
 	if c.MaxBundleBytes > limits.MaxBundleBytes {
 		return fmt.Errorf("max_bundle_bytes %d exceeds protocol maximum %d (32 MiB)", c.MaxBundleBytes, limits.MaxBundleBytes)
+	}
+	if c.UploadIntervalHours == 0 {
+		c.UploadIntervalHours = DefaultUploadIntervalHours
+	}
+	if c.UploadIntervalHours < 1 || c.UploadIntervalHours > 24 || 24%c.UploadIntervalHours != 0 {
+		return fmt.Errorf("upload_interval_hours must be a divisor of 24 between 1 and 24, got %d", c.UploadIntervalHours)
 	}
 
 	if len(c.Sources) == 0 {

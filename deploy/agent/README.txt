@@ -63,9 +63,10 @@ On Linux without an interactive login session, enable linger for the user so
 the systemd user timer stays active:
   loginctl enable-linger "$USER"
 
-The agent runs on the device's local-time 3-hour slots (00:00, 03:00, 06:00,
-09:00, 12:00, 15:00, 18:00, 21:00). `run` may be invoked frequently; completed
-slots are skipped unless --force/--full is used.
+The agent runs on local-time upload slots controlled by upload_interval_hours
+in config.yaml (default 3, i.e. 00:00, 03:00, 06:00, 09:00, 12:00, 15:00, 18:00,
+21:00). The interval must divide 24 evenly. `run` may be invoked frequently;
+completed slots are skipped unless --force/--full is used.
 
 5. Upload and retry behavior
 ----------------------------

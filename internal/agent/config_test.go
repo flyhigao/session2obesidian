@@ -254,3 +254,51 @@ func TestLatestDueSlot(t *testing.T) {
 		t.Fatal("expected error for nil location")
 	}
 }
+
+func TestUploadIntervalConfig(t *testing.T) {
+	root := t.TempDir()
+	cfg := loadTestConfig(t, root, "https://example.test/dav/dev-1/inbox", testConfigOptions{
+		overrides: map[string]any{"upload_interval_hours": 6},
+	})
+	if cfg.UploadInterval() != 6 {
+		t.Fatalf("UploadInterval = %d, want 6", cfg.UploadInterval())
+	}
+	bad := writeTestConfig(t, root, testConfigOptions{
+		webdavURL: "https://example.test/dav/dev-1/inbox/",
+		overrides: map[string]any{"upload_interval_hours": 5},
+	})
+	if _, err := LoadConfig(bad); err == nil || !strings.Contains(err.Error(), "upload_interval_hours") {
+		t.Fatalf("expected upload_interval_hours error, got %v", err)
+	}
+}
+
+func TestLatestDueSlotWithInterval(t *testing.T) {
+	loc, err := time.LoadLocation("Asia/Shanghai")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		now      time.Time
+		interval int
+		want     string
+	}{
+		{time.Date(2026, 12, 29, 2, 59, 0, 0, loc), 6, "20261229T0000"},
+		{time.Date(2026, 12, 29, 5, 59, 0, 0, loc), 6, "20261229T0000"},
+		{time.Date(2026, 12, 29, 6, 0, 0, 0, loc), 6, "20261229T0600"},
+		{time.Date(2026, 12, 29, 11, 59, 0, 0, loc), 12, "20261229T0000"},
+		{time.Date(2026, 12, 29, 12, 0, 0, 0, loc), 12, "20261229T1200"},
+		{time.Date(2026, 12, 29, 23, 0, 0, 0, loc), 24, "20261229T0000"},
+	}
+	for _, tc := range cases {
+		got, _, err := LatestDueSlotWithInterval(tc.now, loc, tc.interval)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != tc.want {
+			t.Errorf("LatestDueSlotWithInterval(%s, %d) = %s, want %s", tc.now, tc.interval, got, tc.want)
+		}
+	}
+	if _, _, err := LatestDueSlotWithInterval(time.Now(), loc, 5); err == nil {
+		t.Fatal("expected error for interval not dividing 24")
+	}
+}

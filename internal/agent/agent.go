@@ -90,7 +90,7 @@ func (a *Agent) Run(ctx context.Context, opts RunOptions) (RunSummary, error) {
 		}
 	}
 	now = now.In(cfg.Location)
-	slot, _, err := LatestDueSlot(now, cfg.Location)
+	slot, _, err := LatestDueSlotWithInterval(now, cfg.Location, cfg.UploadInterval())
 	if err != nil {
 		return RunSummary{}, err
 	}

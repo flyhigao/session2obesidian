@@ -83,10 +83,11 @@ func (s *SourcesRootsConfig) UnmarshalYAML(value *yaml.Node) error {
 
 // ProcessConfig controls the central processing queue worker.
 type ProcessConfig struct {
-	Scheduled           bool `yaml:"scheduled,omitempty"`
-	MaxAttempts         int  `yaml:"max_attempts,omitempty"`
-	RetryBackoffSeconds int  `yaml:"retry_backoff_seconds,omitempty"`
-	StaleAfterMinutes   int  `yaml:"stale_after_minutes,omitempty"`
+	Scheduled             bool `yaml:"scheduled,omitempty"`
+	MaxAttempts           int  `yaml:"max_attempts,omitempty"`
+	RetryBackoffSeconds   int  `yaml:"retry_backoff_seconds,omitempty"`
+	StaleAfterMinutes     int  `yaml:"stale_after_minutes,omitempty"`
+	FailedTagRetryMinutes int  `yaml:"failed_tag_retry_minutes,omitempty"`
 }
 
 // Config is the center-server ingest configuration after validation and path
@@ -352,7 +353,7 @@ func (c *Config) normalizeProcessing(configDir string) error {
 	if err := c.Taxonomy.Validate(c.TitleModel); err != nil {
 		return err
 	}
-	if c.Process.MaxAttempts < 0 || c.Process.RetryBackoffSeconds < 0 || c.Process.StaleAfterMinutes < 0 {
+	if c.Process.MaxAttempts < 0 || c.Process.RetryBackoffSeconds < 0 || c.Process.StaleAfterMinutes < 0 || c.Process.FailedTagRetryMinutes < 0 {
 		return errors.New("process settings must not be negative")
 	}
 	if c.Process.MaxAttempts == 0 {
@@ -363,6 +364,9 @@ func (c *Config) normalizeProcessing(configDir string) error {
 	}
 	if c.Process.StaleAfterMinutes == 0 {
 		c.Process.StaleAfterMinutes = 30
+	}
+	if c.Process.FailedTagRetryMinutes == 0 {
+		c.Process.FailedTagRetryMinutes = 30
 	}
 	return nil
 }

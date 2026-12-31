@@ -14,7 +14,7 @@
 | 根路径 | 不要求根路径友好；继续使用 `path-prefix: /dav`，Agent 直接配置完整 inbox URL |
 | 凭证与隔离 | dufs 按设备配置账号与路径权限；当前 `dev-1` 只允许 `/dev-1:rw`，后续每台设备独立账号 |
 | 上传入口 | `https://s2o.codet.net/dav/<device-id>/inbox/` |
-| 上传时间 | 设备本地时区每 3 小时一次（`00:00`、`03:00`、…、`21:00`）；错过时在下次启动/网络恢复后补传 |
+| 上传时间 | 由 agent 配置 `upload_interval_hours` 控制（默认 3 小时，必须整除 24）；错过时在下次启动/网络恢复后补传 |
 | 单机模式 | 保留现有 `cmd/s2o` 单机模式与全部测试，不破坏已有流程 |
 | 新入口 | 新增独立二进制：`cmd/s2o-agent`（设备端）和 `cmd/s2o-server`（中心服务器端） |
 | 历史迁移 | 首版不迁移旧设备 SQLite/vault，从新上传开始；保留后续导入原始归档的扩展点 |
@@ -121,7 +121,7 @@ files/<source-id>/<相对路径>
 
 - `schema_version` 固定 `1`；未知版本拒绝并保留在 inbox/quarantine 等待人工处理。
 - `device_id` 只允许小写字母、数字、连字符，长度 1–64；必须与上传目录中的设备 ID 一致。
-- `slot` 格式 `YYYYMMDDTHHMM`，只允许本地 3 小时边界（`00:00`、`03:00`、…、`21:00`）。
+- `slot` 格式 `YYYYMMDDTHHMM`，只允许整点（分钟为 `00`）；具体间隔由 agent 配置 `upload_interval_hours` 控制。
 - `captured_at`、`mtime` 使用 RFC3339 带 offset。
 - `files[].path` 必须等于 `files/<source_id>/<relative_path>`。
 - `relative_path` 不接受绝对路径、盘符、空段、`.`、`..`、反斜杠、NUL。

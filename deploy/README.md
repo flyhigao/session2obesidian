@@ -82,10 +82,10 @@ journalctl -u s2o-server.service -f
 服务文件位于 [`deploy/systemd/s2o-server.service`](systemd/s2o-server.service)，以 `s2o` 用户运行：
 
 ```text
-ExecStart=/usr/local/bin/s2o-server run --config /etc/s2o-server/config.yaml --interval 30s --error-retry-interval 30m
+ExecStart=/usr/local/bin/s2o-server run --config /etc/s2o-server/config.yaml --interval 30s
 ```
 
-`run` 是单一常驻循环（ingest+process），不需要额外 timer；默认每 30 秒轮询新 bundle，并且每 30 分钟（`--error-retry-interval 30m`）重新扫描并重试之前累计的标签失败会话。服务退出码非零会自动重启，`SIGTERM` 停循环。部署前先验证配置：
+`run` 是单一常驻循环（ingest+process），不需要额外 timer；默认每 30 秒轮询新 bundle，并且按配置 `process.failed_tag_retry_minutes`（默认 30 分钟）重新扫描并重试之前累计的标签失败会话；命令行 `--error-retry-interval` 可临时覆盖该配置。服务退出码非零会自动重启，`SIGTERM` 停循环。部署前先验证配置：
 
 ```bash
 runuser -u s2o -- /usr/local/bin/s2o-server config-check --config /etc/s2o-server/config.yaml
@@ -221,6 +221,7 @@ webdav_url: https://s2o.codet.net/dav/
 username: dev-1
 token_file: /home/pi/.config/s2o-agent/token   # 或 token_env: S2O_AGENT_TOKEN
 max_bundle_bytes: 33554432                     # 默认 32 MiB；不得超过服务端/nginx 限制
+upload_interval_hours: 3                       # 上传 slot 间隔，默认 3；必须整除 24（1/2/3/4/6/8/12/24）
 sources:
   - id: pi-main
     agent: pi
@@ -233,6 +234,7 @@ sources:
 - `token_file` 必须存在、是普通文件、不是 symlink、权限 0600、单行；`token_env` 与 `token_file` 二选一。不要将 token 写入命令行或仓库。
 - `sources[].root` 必须存在且不是 symlink；当前阶段每个 source 对应一个 agent 目录。source 的 `id`/`agent` 用 `[a-z0-9]`、`-`、`_` 等标识符（以 `config-check` 为准）。
 - `webdav_url` 必须是 `https://`（本机回环测试除外），路径会规范为以 `/` 结尾；不要带 query/fragment/credentials。
+- `upload_interval_hours` 控制上传 slot 间隔（默认 3 小时，即本地 `00:00`、`03:00`、…、`21:00`）；必须整除 24，可选 `1/2/3/4/6/8/12/24`。
 - `state_file`/`cache_dir` 默认在 agent 配置目录（通常 `~/.config/s2o-agent/state.json` 与 `~/.config/s2o-agent/bundles`），不能指向 source root 内部。
 
 验证配置和首次运行：
